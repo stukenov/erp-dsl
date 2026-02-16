@@ -1,0 +1,665 @@
+module PipelineKanban {
+  doc = "Pipeline/Kanban - управление воронкой продаж и возможностями"
+
+  # Stage Designer
+  entity SalesPipeline {
+    doc = "Воронка продаж"
+    pk = id
+    
+    # Основные данные
+    pipeline_name : Text(1..200, required)
+    description : Text(max=1000)
+    
+    # Тип пайплайна
+    pipeline_type : Enum[Sales,Marketing,Support,Custom] = Sales
+    
+    # Настройки
+    is_default : Bool = false
+    is_active : Bool = true
+    
+    # Стадии
+    stages : SalesStage*
+    
+    # Метрики
+    total_opportunities : Int(default=0)
+    total_pipeline_value : Money(default=0)
+    average_deal_size : Money(calc=total_pipeline_value / total_opportunities)
+    
+    # Конверсия
+    overall_win_rate : Decimal(5,2, min=0, max=100)
+    average_sales_cycle : Int(min=0) # Дни
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity SalesStage {
+    doc = "Стадия воронки продаж"
+    pk = id
+    
+    pipeline : SalesPipeline(1, backref=stages, cascade)
+    
+    # Основные данные
+    stage_name : Text(1..200, required)
+    description : Text(max=1000)
+    
+    # Позиция в пайплайне
+    stage_order : Int(min=1, required)
+    
+    # Вероятность закрытия
+    win_probability : Decimal(5,2, min=0, max=100, required)
+    
+    # Критерии входа и выхода
+    entry_criteria : Text(max=2000) # Критерии для перехода на стадию
+    exit_criteria : Text(max=2000) # Критерии для выхода со стадии
+    
+    # Обязательные поля
+    required_fields : Text[] # Поля, которые должны быть заполнены
+    
+    # Автоматизация
+    auto_create_tasks : Bool = false
+    task_templates : StageTaskTemplate*
+    
+    # SLA
+    max_days_in_stage : Int(min=0) # Максимальное время на стадии
+    warning_days : Int(min=0) # Предупреждение о приближении к лимиту
+    
+    # Настройки отображения
+    stage_color : Text(max=7, default="#3498db") # HEX цвет
+    
+    # Статистика
+    opportunities_count : Int(default=0)
+    total_value : Money(default=0)
+    average_time_in_stage : Int(min=0) # Среднее время на стадии в днях
+    conversion_rate : Decimal(5,2, min=0, max=100) # Конверсия в следующую стадию
+    
+    # Статус
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity StageTaskTemplate {
+    doc = "Шаблоны задач для стадий"
+    pk = id
+    
+    stage : SalesStage(1, backref=task_templates, cascade)
+    
+    # Основные данные
+    task_name : Text(1..200, required)
+    task_description : Text(max=1000)
+    
+    # Тип задачи
+    task_type : Enum[Call,Email,Meeting,Demo,Proposal,Contract,Follow-up,Custom] = Call
+    
+    # Настройки создания
+    create_on_stage_entry : Bool = true
+    days_after_entry : Int(min=0, default=0) # Через сколько дней создавать
+    
+    # Назначение
+    assign_to : Enum[OpportunityOwner,StageOwner,Specific User] = OpportunityOwner
+    assigned_user : User(0..1) # Для Specific User
+    
+    # Приоритет и сроки
+    priority : Enum[Low,Medium,High,Critical] = Medium
+    due_days : Int(min=0, default=1) # Срок выполнения в днях
+    
+    # Статус
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Opportunity Management
+  entity Opportunity {
+    doc = "Возможность/сделка"
+    pk = id
+    
+    # Основные данные
+    opportunity_name : Text(1..200, required)
+    description : Text(max=2000)
+    opportunity_number : Code(auto_seq="OPP-{YYYY}-{######}", unique)
+    
+    # Связи
+    account : Account(1)
+    primary_contact : Person(0..1)
+    
+    # Пайплайн и стадия
+    pipeline : SalesPipeline(1)
+    current_stage : SalesStage(1)
+    
+    # Финансовые данные
+    amount : Money(required, min=0)
+    currency : Currency(1, default="KZT")
+    probability : Decimal(5,2, min=0, max=100, calc=current_stage.win_probability)
+    weighted_amount : Money(calc=amount * probability / 100)
+    
+    # Даты
+    created_date : Date(auto_create)
+    expected_close_date : Date(required)
+    actual_close_date : Date
+    
+    # Источник
+    lead_source : Enum[Website,Referral,Social,Email,Phone,Event,Advertisement,Partner,Other]
+    lead_source_detail : Text(max=200)
+    
+    # Владение
+    owner : User(1) # Account Executive
+    sales_team : User[] # Команда продаж
+    
+    # Статус
+    status : Enum[Open,Won,Lost,Cancelled] = Open
+    
+    # Причина закрытия (для Won/Lost)
+    close_reason : Text(max=500)
+    competitor : Text(max=200) # Конкурент (для Lost)
+    
+    # Продукты и услуги
+    products : OpportunityProduct*
+    
+    # Активности
+    activities : Activity*
+    
+    # Задачи
+    tasks : Task*
+    
+    # Заметки
+    notes : Note*
+    
+    # Прогнозирование
+    forecast_category : Enum[Pipeline,BestCase,Commit,Omitted] = Pipeline
+    commit_status : Enum[NotCommitted,Committed,Delivered] = NotCommitted
+    
+    # Метрики
+    days_in_pipeline : Int(calc=(now().date - created_date).days)
+    days_since_last_activity : Int(calc=(now().date - last_activity_date).days)
+    last_activity_date : Date
+    
+    # Теги
+    tags : Text[]
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity OpportunityProduct {
+    doc = "Продукты в возможности"
+    pk = id
+    
+    opportunity : Opportunity(1, backref=products, cascade)
+    product : Product(1)
+    
+    # Количество и цены
+    quantity : Decimal(12,3, min=0, required, default=1)
+    unit_price : Money(required, min=0)
+    discount_percentage : Decimal(5,2, min=0, max=100, default=0)
+    
+    # Расчётные поля
+    list_price : Money(calc=quantity * unit_price)
+    discount_amount : Money(calc=list_price * discount_percentage / 100)
+    total_price : Money(calc=list_price - discount_amount)
+    
+    # Сроки
+    delivery_date : Date
+    
+    # Описание
+    description : Text(max=1000)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Deal Timeline & Activity
+  entity Activity {
+    doc = "Активности по сделкам"
+    pk = id
+    
+    # Связи
+    opportunity : Opportunity(0..1, backref=activities)
+    account : Account(0..1)
+    person : Person(0..1)
+    
+    # Тип активности
+    activity_type : Enum[Call,Email,Meeting,Task,Note,Proposal,Demo,Contract,Other] = Call
+    subject : Text(1..300, required)
+    description : Text(max=5000)
+    
+    # Время
+    activity_date : DateTime(required)
+    duration_minutes : Int(min=0)
+    
+    # Участники
+    owner : User(1) # Кто выполнил активность
+    attendees : User[] # Участники (для встреч)
+    
+    # Результат
+    outcome : Enum[Successful,Unsuccessful,Rescheduled,NoShow,FollowUpRequired] = Successful
+    next_steps : Text(max=1000)
+    
+    # Для звонков
+    call_direction : Enum[Inbound,Outbound]
+    call_duration : Int(min=0) # Секунды
+    call_result : Enum[Connected,Busy,NoAnswer,Voicemail,WrongNumber]
+    
+    # Для email
+    email_direction : Enum[Sent,Received]
+    email_opened : Bool = false
+    email_clicked : Bool = false
+    
+    # Для встреч
+    meeting_location : Text(max=200)
+    meeting_link : URL
+    
+    # Статус
+    status : Enum[Completed,Scheduled,Cancelled] = Completed
+    
+    # Влияние на пайплайн
+    pipeline_impact : Enum[Positive,Negative,Neutral] = Neutral
+    stage_progression : Bool = false # Привела ли к переходу на следующую стадию
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity Task {
+    doc = "Задачи по сделкам"
+    pk = id
+    
+    # Связи
+    opportunity : Opportunity(0..1, backref=tasks)
+    account : Account(0..1)
+    person : Person(0..1)
+    
+    # Основные данные
+    task_subject : Text(1..300, required)
+    task_description : Text(max=2000)
+    
+    # Тип и приоритет
+    task_type : Enum[Call,Email,Meeting,Demo,Proposal,Follow-up,Research,Other] = Call
+    priority : Enum[Low,Medium,High,Critical] = Medium
+    
+    # Назначение
+    assigned_to : User(1)
+    created_by : User(1)
+    
+    # Сроки
+    due_date : DateTime(required)
+    reminder_date : DateTime
+    
+    # Статус
+    status : Enum[NotStarted,InProgress,Completed,Cancelled,Overdue] = NotStarted
+    completion_date : DateTime
+    
+    # Результат
+    completion_notes : Text(max=1000)
+    
+    # Повторяющаяся задача
+    is_recurring : Bool = false
+    recurrence_pattern : Enum[Daily,Weekly,Monthly,Custom]
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity Note {
+    doc = "Заметки по сделкам"
+    pk = id
+    
+    # Связи
+    opportunity : Opportunity(0..1, backref=notes)
+    account : Account(0..1)
+    person : Person(0..1)
+    
+    # Содержание
+    note_title : Text(max=200)
+    note_content : Text(1..10000, required)
+    
+    # Тип заметки
+    note_type : Enum[General,Meeting,Call,Email,Research,Competitive,Internal] = General
+    
+    # Видимость
+    is_private : Bool = false
+    visible_to_team : Bool = true
+    
+    # Автор
+    author : User(1)
+    
+    # Упоминания
+    mentioned_users : User[] # @mentions
+    
+    # Приложения
+    attachments : Attachment[]
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Forecast Snapshots
+  entity ForecastSnapshot {
+    doc = "Снимок прогноза продаж"
+    pk = id
+    
+    # Период прогноза
+    forecast_name : Text(1..200, required)
+    forecast_period : Enum[Month,Quarter,Year] = Quarter
+    forecast_year : Int(min=2020, max=2050, required)
+    forecast_number : Int(min=1, max=12, required) # Месяц/квартал
+    
+    # Дата снимка
+    snapshot_date : Date(required, default=today())
+    
+    # Владелец прогноза
+    owner : User(1) # Sales Manager/VP
+    territory : Territory(0..1)
+    
+    # Категории прогноза
+    pipeline_amount : Money(default=0) # Вероятные сделки
+    best_case_amount : Money(default=0) # Лучший сценарий
+    commit_amount : Money(default=0) # Гарантированные сделки
+    closed_amount : Money(default=0) # Уже закрытые
+    
+    # Количество сделок
+    pipeline_count : Int(default=0)
+    best_case_count : Int(default=0)
+    commit_count : Int(default=0)
+    closed_count : Int(default=0)
+    
+    # Сравнение с предыдущим периодом
+    previous_commit_amount : Money(default=0)
+    commit_change : Money(calc=commit_amount - previous_commit_amount)
+    commit_change_percentage : Decimal(5,2, calc=commit_change / previous_commit_amount * 100)
+    
+    # Достижение квоты
+    quota_amount : Money(default=0)
+    quota_attainment : Decimal(5,2, calc=closed_amount / quota_amount * 100)
+    
+    # Статус
+    status : Enum[Draft,Submitted,Approved] = Draft
+    
+    # Детали прогноза
+    opportunities : ForecastOpportunity*
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity ForecastOpportunity {
+    doc = "Сделка в прогнозе"
+    pk = id
+    
+    snapshot : ForecastSnapshot(1, backref=opportunities, cascade)
+    opportunity : Opportunity(1)
+    
+    # Данные на момент снимка
+    snapshot_amount : Money(required)
+    snapshot_close_date : Date(required)
+    snapshot_stage : SalesStage(1)
+    snapshot_probability : Decimal(5,2, min=0, max=100)
+    
+    # Категория прогноза
+    forecast_category : Enum[Pipeline,BestCase,Commit,Omitted] = Pipeline
+    
+    # Комментарий
+    forecast_comment : Text(max=1000)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Действия модуля Pipeline
+  action CreateOpportunity(account: Account, opportunity_data: Json) {
+    # Создание сделки
+    opportunity = create_opportunity_from_data(account, opportunity_data)
+    
+    # Установка начальной стадии
+    initial_stage = get_initial_stage(opportunity.pipeline)
+    opportunity.current_stage = initial_stage
+    opportunity.probability = initial_stage.win_probability
+    
+    # Создание автоматических задач
+    if initial_stage.auto_create_tasks {
+      for task_template in initial_stage.task_templates {
+        create_task_from_template(opportunity, task_template)
+      }
+    }
+    
+    # Создание события активности
+    CreateActivityEvent(Custom, opportunity.primary_contact, opportunity.account, {
+      "action": "opportunity_created",
+      "opportunity_name": opportunity.opportunity_name,
+      "amount": opportunity.amount,
+      "stage": initial_stage.stage_name
+    })
+    
+    emit Event.OpportunityCreated(opportunity.id, account.id)
+  }
+
+  action MoveOpportunityToStage(opportunity: Opportunity, new_stage: SalesStage, reason: Text) {
+    old_stage = opportunity.current_stage
+    
+    # Проверка критериев выхода
+    if !check_exit_criteria(opportunity, old_stage) {
+      throw "Exit criteria not met for stage: " + old_stage.stage_name
+    }
+    
+    # Проверка критериев входа
+    if !check_entry_criteria(opportunity, new_stage) {
+      throw "Entry criteria not met for stage: " + new_stage.stage_name
+    }
+    
+    # Обновление стадии
+    opportunity.current_stage = new_stage
+    opportunity.probability = new_stage.win_probability
+    
+    # Создание автоматических задач
+    if new_stage.auto_create_tasks {
+      for task_template in new_stage.task_templates {
+        create_task_from_template(opportunity, task_template)
+      }
+    }
+    
+    # Создание активности о смене стадии
+    create_stage_change_activity(opportunity, old_stage, new_stage, reason)
+    
+    # Обновление метрик стадий
+    old_stage.opportunities_count -= 1
+    new_stage.opportunities_count += 1
+    old_stage.total_value -= opportunity.amount
+    new_stage.total_value += opportunity.amount
+    
+    emit Event.OpportunityStageChanged(opportunity.id, old_stage.id, new_stage.id)
+  }
+
+  action CloseOpportunity(opportunity: Opportunity, status: Enum[Won,Lost], close_reason: Text, competitor: Text) {
+    opportunity.status = status
+    opportunity.actual_close_date = today()
+    opportunity.close_reason = close_reason
+    
+    if status == Lost && competitor {
+      opportunity.competitor = competitor
+    }
+    
+    # Создание активности закрытия
+    create_close_activity(opportunity, status, close_reason)
+    
+    # Если Won - создание связи с Finance для revenue recognition
+    if status == Won {
+      create_revenue_recognition_record(opportunity)
+    }
+    
+    # Обновление метрик
+    update_pipeline_metrics(opportunity.pipeline)
+    update_stage_metrics(opportunity.current_stage)
+    
+    emit Event.OpportunityClosed(opportunity.id, status)
+  }
+
+  action CreateForecastSnapshot(owner: User, period: Enum[Month,Quarter,Year], year: Int, number: Int) {
+    # Создание снимка прогноза
+    snapshot = create_forecast_snapshot(owner, period, year, number)
+    
+    # Получение сделок для прогноза
+    opportunities = get_forecast_opportunities(owner, period, year, number)
+    
+    for opp in opportunities {
+      forecast_opp = create_forecast_opportunity(snapshot, opp)
+      
+      # Категоризация сделки
+      if opp.probability >= 90 {
+        forecast_opp.forecast_category = Commit
+        snapshot.commit_amount += opp.weighted_amount
+        snapshot.commit_count += 1
+      } else if opp.probability >= 70 {
+        forecast_opp.forecast_category = BestCase
+        snapshot.best_case_amount += opp.weighted_amount
+        snapshot.best_case_count += 1
+      } else if opp.probability >= 25 {
+        forecast_opp.forecast_category = Pipeline
+        snapshot.pipeline_amount += opp.weighted_amount
+        snapshot.pipeline_count += 1
+      } else {
+        forecast_opp.forecast_category = Omitted
+      }
+    }
+    
+    # Получение уже закрытых сделок
+    closed_opportunities = get_closed_opportunities(owner, period, year, number)
+    snapshot.closed_amount = sum(closed_opportunities.amount)
+    snapshot.closed_count = closed_opportunities.count()
+    
+    # Сравнение с предыдущим периодом
+    previous_snapshot = get_previous_forecast_snapshot(owner, period, year, number)
+    if previous_snapshot {
+      snapshot.previous_commit_amount = previous_snapshot.commit_amount
+    }
+    
+    emit Event.ForecastSnapshotCreated(snapshot.id, owner.id)
+  }
+
+  action CreateTaskFromTemplate(opportunity: Opportunity, template: StageTaskTemplate) {
+    # Вычисление даты создания
+    create_date = if template.days_after_entry > 0 
+                  then now() + template.days_after_entry.days 
+                  else now()
+    
+    # Определение исполнителя
+    assigned_user = if template.assign_to == OpportunityOwner then opportunity.owner
+                   else if template.assign_to == Specific User then template.assigned_user
+                   else opportunity.owner
+    
+    # Создание задачи
+    task = create_task(
+      opportunity: opportunity,
+      subject: template.task_name,
+      description: template.task_description,
+      type: template.task_type,
+      assigned_to: assigned_user,
+      priority: template.priority,
+      due_date: create_date + template.due_days.days
+    )
+    
+    emit Event.TaskCreatedFromTemplate(task.id, template.id, opportunity.id)
+  }
+
+  action UpdateForecastCategory(opportunity: Opportunity, category: Enum[Pipeline,BestCase,Commit,Omitted], comment: Text) {
+    old_category = opportunity.forecast_category
+    opportunity.forecast_category = category
+    
+    # Создание заметки об изменении
+    create_note(
+      opportunity: opportunity,
+      title: "Forecast Category Changed",
+      content: "Changed from " + old_category + " to " + category + ". Comment: " + comment,
+      type: Internal,
+      author: current_user()
+    )
+    
+    emit Event.ForecastCategoryUpdated(opportunity.id, old_category, category)
+  }
+
+  # UI Forms
+  form SalesPipelineForm for SalesPipeline layout=1col {
+    group "Основная информация" {
+      pipeline_name, description, pipeline_type
+      is_default, is_active
+    }
+    
+    group "Стадии" {
+      stages # Табличная часть с drag-n-drop
+    }
+  }
+
+  form OpportunityForm for Opportunity layout=2col {
+    group "Основная информация" {
+      opportunity_name, description
+      account, primary_contact
+    }
+    
+    group "Пайплайн" {
+      pipeline, current_stage
+      amount, currency, expected_close_date
+    }
+    
+    group "Владение" {
+      owner, sales_team
+    }
+    
+    group "Источник" {
+      lead_source, lead_source_detail
+    }
+    
+    group "Прогнозирование" {
+      forecast_category, commit_status
+    }
+    
+    group "Продукты" collapsible {
+      products # Табличная часть
+    }
+  }
+
+  form ActivityForm for Activity layout=1col {
+    group "Основная информация" {
+      activity_type, subject, description
+      activity_date, duration_minutes
+    }
+    
+    group "Участники" {
+      owner, attendees
+    }
+    
+    group "Результат" {
+      outcome, next_steps
+      pipeline_impact, stage_progression
+    }
+  }
+
+  list OpportunityList columns={opportunity_name,account.account_name,current_stage.stage_name,amount,expected_close_date,owner.name}
+       filters={current_stage,owner,status,expected_close_date}
+       sort=expected_close_date asc
+       page=25
+
+  list ActivityList columns={activity_type,subject,opportunity.opportunity_name,activity_date,owner.name}
+       filters={activity_type,owner,activity_date,outcome}
+       sort=activity_date desc
+       page=50
+
+  list TaskList columns={task_subject,assigned_to.name,due_date,priority,status}
+       filters={assigned_to,status,priority,due_date}
+       sort=due_date asc
+       page=25
+
+  # Kanban Board представление
+  kanban OpportunityKanban for Opportunity {
+    group_by = current_stage.stage_name
+    card_title = opportunity_name
+    card_subtitle = account.account_name
+    card_amount = amount
+    card_owner = owner.name
+    drag_drop_enabled = true
+    filters = [owner, pipeline, expected_close_date]
+  }
+} 

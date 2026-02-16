@@ -1,0 +1,885 @@
+module PayrollCore {
+  doc = "Payroll Core - расчет заработной платы, налогов и выплат"
+
+  # 1. Payroll Engine
+  entity PayrollPeriod {
+    doc = "Расчетные периоды для заработной платы"
+    pk = id
+    
+    # Основная информация
+    period_code : Code(max=20, unique, required)
+    period_name : Text(1..200, required, i18n)
+    
+    # Временные границы
+    period_start_date : Date(required)
+    period_end_date : Date(required)
+    pay_date : Date(required) # Дата выплаты
+    
+    # Тип периода
+    period_type : Enum[Monthly,BiWeekly,Weekly,Quarterly,Annual,Bonus,Final] = Monthly
+    
+    # Привязка к компании
+    legal_entity : Company(1)
+    
+    # Статус периода
+    status : Enum[Open,InProgress,Calculated,Approved,Paid,Closed] = Open
+    
+    # Процессинг
+    calculation_started_at : DateTime
+    calculation_completed_at : DateTime
+    approved_by : User(0..1)
+    approval_date : DateTime
+    
+    # Статистика
+    total_employees : Int(min=0, default=0)
+    total_gross_amount : Money(min=0, default=0)
+    total_tax_amount : Money(min=0, default=0)
+    total_net_amount : Money(min=0, default=0)
+    currency : Currency(1)
+    
+    # Предыдущий период для сравнения
+    previous_period : PayrollPeriod(0..1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity PayrollCalculation {
+    doc = "Расчет заработной платы для сотрудника"
+    pk = id
+    
+    # Привязки
+    payroll_period : PayrollPeriod(1)
+    employee : Employee(1)
+    
+    # Расчетная информация
+    calculation_date : Date(required, default=today())
+    
+    # Базовые данные
+    base_salary : Money(required, min=0)
+    hourly_rate : Money(min=0, default=0)
+    worked_hours : Decimal(5,2, min=0, default=0)
+    overtime_hours : Decimal(5,2, min=0, default=0)
+    
+    # Начисления
+    earnings : PayrollEarning[]
+    total_earnings : Money(min=0, default=0)
+    
+    # Удержания
+    deductions : PayrollDeduction[]
+    total_deductions : Money(min=0, default=0)
+    
+    # Налоги и взносы
+    taxes : PayrollTax[]
+    total_taxes : Money(min=0, default=0)
+    
+    # Итоговые суммы
+    gross_amount : Money(calc=total_earnings)
+    net_amount : Money(calc=gross_amount - total_deductions - total_taxes)
+    
+    # Валюта
+    currency : Currency(1)
+    
+    # Статус расчета
+    calculation_status : Enum[Draft,Calculated,Approved,Paid,Cancelled] = Draft
+    
+    # Версионирование
+    version : Int(default=1)
+    is_final : Bool = false
+    
+    # Утверждение
+    approved_by : User(0..1)
+    approval_date : DateTime
+    approval_notes : Text(max=1000)
+    
+    # Выплата
+    payment_date : Date
+    payment_method : Enum[BankTransfer,Cash,Check,Card] = BankTransfer
+    payment_reference : Text(max=200)
+    payment_status : Enum[Pending,Processed,Failed,Cancelled] = Pending
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity PayrollEarning {
+    doc = "Начисления в заработной плате"
+    pk = id
+    
+    payroll_calculation : PayrollCalculation(1, backref=earnings, cascade)
+    
+    # Тип начисления
+    earning_type : PayrollEarningType(1)
+    
+    # Расчетные данные
+    quantity : Decimal(8,2, min=0, default=1) # Количество (часы, дни, штуки)
+    rate : Money(min=0, default=0) # Ставка
+    amount : Money(required, min=0) # Итоговая сумма
+    
+    # Период начисления (может отличаться от расчетного)
+    earning_period_start : Date
+    earning_period_end : Date
+    
+    # Источник данных
+    source_reference : Text(max=200) # Ссылка на источник (табель, заявка и т.д.)
+    
+    # Налогообложение
+    is_taxable : Bool = true
+    tax_category : Enum[RegularIncome,Bonus,Benefits,Allowance,Overtime] = RegularIncome
+    
+    # Описание
+    description : Text(max=500)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity PayrollEarningType {
+    doc = "Типы начислений"
+    pk = id
+    
+    earning_code : Code(max=20, unique, required)
+    earning_name : Text(1..200, required, i18n)
+    description : Text(max=1000, i18n)
+    
+    # Категория
+    earning_category : Enum[BaseSalary,Overtime,Bonus,Commission,Allowance,Benefits,Reimbursement,Other] = BaseSalary
+    
+    # Формула расчета
+    calculation_method : Enum[Fixed,Hourly,Daily,Percentage,Formula,Manual] = Fixed
+    calculation_formula : Text(max=1000) # Формула для автоматического расчета
+    
+    # Налогообложение
+    is_taxable_income : Bool = true
+    is_subject_to_social_tax : Bool = true
+    is_pensionable : Bool = true
+    
+    # Ограничения
+    min_amount : Money(min=0, default=0)
+    max_amount : Money(min=0, default=0)
+    
+    # Применимость
+    applicable_countries : Code[]
+    applicable_departments : Department[]
+    applicable_grades : Grade[]
+    
+    # Статус
+    is_active : Bool = true
+    effective_from : Date(required, default=today())
+    effective_to : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity PayrollDeduction {
+    doc = "Удержания из заработной платы"
+    pk = id
+    
+    payroll_calculation : PayrollCalculation(1, backref=deductions, cascade)
+    
+    # Тип удержания
+    deduction_type : PayrollDeductionType(1)
+    
+    # Расчетные данные
+    deduction_base : Money(min=0, default=0) # База для расчета
+    rate_percentage : Decimal(5,2, min=0, max=100, default=0) # Процентная ставка
+    fixed_amount : Money(min=0, default=0) # Фиксированная сумма
+    calculated_amount : Money(required, min=0) # Итоговая сумма
+    
+    # Ограничения
+    max_deduction_amount : Money(min=0, default=0)
+    remaining_balance : Money(min=0, default=0) # Остаток к удержанию
+    
+    # Источник удержания
+    source_reference : Text(max=200)
+    court_order_number : Text(max=100) # Номер исполнительного листа
+    
+    # Описание
+    description : Text(max=500)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity PayrollDeductionType {
+    doc = "Типы удержаний"
+    pk = id
+    
+    deduction_code : Code(max=20, unique, required)
+    deduction_name : Text(1..200, required, i18n)
+    description : Text(max=1000, i18n)
+    
+    # Категория
+    deduction_category : Enum[LoanRepayment,Advance,CourtOrder,ChildSupport,UnionDues,Insurance,Other] = Other
+    
+    # Метод расчета
+    calculation_method : Enum[FixedAmount,Percentage,Formula] = FixedAmount
+    default_rate : Decimal(5,2, min=0, max=100, default=0)
+    
+    # Ограничения
+    max_percentage_of_salary : Decimal(5,2, min=0, max=100, default=50)
+    priority_order : Int(min=1, max=100, default=50) # Приоритет удержания
+    
+    # Применимость
+    applicable_countries : Code[]
+    requires_employee_consent : Bool = true
+    requires_court_order : Bool = false
+    
+    # Статус
+    is_active : Bool = true
+    effective_from : Date(required, default=today())
+    effective_to : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  # 2. Tax & Social Deductions
+  entity PayrollTax {
+    doc = "Налоги и социальные взносы"
+    pk = id
+    
+    payroll_calculation : PayrollCalculation(1, backref=taxes, cascade)
+    
+    # Тип налога
+    tax_type : TaxType(1)
+    
+    # Расчетные данные
+    taxable_base : Money(required, min=0) # Налогооблагаемая база
+    tax_rate : Decimal(5,2, min=0, max=100, required) # Налоговая ставка
+    tax_amount : Money(required, min=0) # Сумма налога
+    
+    # Льготы и вычеты
+    tax_exemption : Money(min=0, default=0) # Необлагаемый минимум
+    tax_deductions : Money(min=0, default=0) # Налоговые вычеты
+    
+    # Кто платит
+    paid_by : Enum[Employee,Employer,Both] = Employee
+    employee_portion : Money(min=0, default=0)
+    employer_portion : Money(min=0, default=0)
+    
+    # Описание
+    description : Text(max=500)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity TaxType {
+    doc = "Типы налогов и социальных взносов"
+    pk = id
+    
+    tax_code : Code(max=20, unique, required)
+    tax_name : Text(1..200, required, i18n)
+    description : Text(max=1000, i18n)
+    
+    # Категория налога
+    tax_category : Enum[IncomeTax,SocialSecurity,Pension,Medical,Unemployment,Other] = IncomeTax
+    
+    # Налоговые ставки
+    employee_rate : Decimal(5,2, min=0, max=100, default=0)
+    employer_rate : Decimal(5,2, min=0, max=100, default=0)
+    
+    # Лимиты
+    annual_limit : Money(min=0, default=0) # Годовой лимит взносов
+    monthly_limit : Money(min=0, default=0) # Месячный лимит
+    
+    # Необлагаемый минимум
+    tax_free_threshold : Money(min=0, default=0)
+    
+    # Применимость
+    applicable_countries : Code[]
+    applies_to_residents : Bool = true
+    applies_to_non_residents : Bool = false
+    
+    # Отчетность
+    reporting_authority : Text(max=200) # Налоговый орган
+    reporting_frequency : Enum[Monthly,Quarterly,Annual] = Monthly
+    
+    # Статус
+    is_active : Bool = true
+    effective_from : Date(required, default=today())
+    effective_to : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity TaxReport {
+    doc = "Налоговые отчеты"
+    pk = id
+    
+    # Основная информация
+    report_code : Code(auto_seq="TR-{YYYY}-{####}", unique)
+    report_type : Enum[Monthly,Quarterly,Annual,Reconciliation] = Monthly
+    
+    # Период отчета
+    reporting_period_start : Date(required)
+    reporting_period_end : Date(required)
+    
+    # Привязка
+    legal_entity : Company(1)
+    tax_type : TaxType(1)
+    
+    # Суммы
+    total_taxable_amount : Money(min=0, default=0)
+    total_tax_amount : Money(min=0, default=0)
+    employee_tax_amount : Money(min=0, default=0)
+    employer_tax_amount : Money(min=0, default=0)
+    
+    # Статус
+    report_status : Enum[Draft,Generated,Submitted,Accepted,Rejected] = Draft
+    
+    # Файлы отчета
+    report_file : Attachment(0..1) # XML/PDF файл отчета
+    submission_receipt : Attachment(0..1) # Квитанция о подаче
+    
+    # Даты
+    generated_date : Date
+    submission_date : Date
+    due_date : Date
+    
+    # Ответственный
+    prepared_by : User(1)
+    reviewed_by : User(0..1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # 3. Net-Pay & Split Pay
+  entity PayrollSplitPayment {
+    doc = "Разделение выплат на несколько счетов"
+    pk = id
+    
+    payroll_calculation : PayrollCalculation(1)
+    
+    # Банковский счет
+    bank_account : EmployeeBankAccount(1)
+    
+    # Сумма к выплате
+    payment_amount : Money(required, min=0)
+    payment_percentage : Decimal(5,2, min=0, max=100) # Процент от общей суммы
+    
+    # Тип выплаты
+    payment_type : Enum[Salary,Bonus,Commission,Reimbursement] = Salary
+    
+    # Валюта (может отличаться от основной)
+    payment_currency : Currency(1)
+    exchange_rate : Decimal(10,6, default=1.0)
+    
+    # Статус выплаты
+    payment_status : Enum[Pending,Processed,Failed,Cancelled] = Pending
+    
+    # Детали обработки
+    processed_date : Date
+    transaction_reference : Text(max=200)
+    failure_reason : Text(max=500)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity PayrollPaymentBatch {
+    doc = "Пакетные выплаты заработной платы"
+    pk = id
+    
+    # Основная информация
+    batch_number : Code(auto_seq="PB-{YYYY}-{####}", unique)
+    batch_name : Text(1..200, required)
+    
+    # Период и компания
+    payroll_period : PayrollPeriod(1)
+    legal_entity : Company(1)
+    
+    # Выплаты в пакете
+    payments : PayrollPayment[]
+    
+    # Статистика
+    total_payments : Int(min=0, default=0)
+    total_amount : Money(min=0, default=0)
+    successful_payments : Int(min=0, default=0)
+    failed_payments : Int(min=0, default=0)
+    
+    # Валюта
+    currency : Currency(1)
+    
+    # Статус пакета
+    batch_status : Enum[Draft,Ready,Processing,Completed,Failed] = Draft
+    
+    # Обработка
+    processing_started_at : DateTime
+    processing_completed_at : DateTime
+    processed_by : User(0..1)
+    
+    # Банковский файл
+    payment_file : Attachment(0..1) # pain.001 или другой формат
+    bank_response_file : Attachment(0..1) # Ответ банка
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity PayrollPayment {
+    doc = "Индивидуальные выплаты заработной платы"
+    pk = id
+    
+    # Привязки
+    payment_batch : PayrollPaymentBatch(1, backref=payments, cascade)
+    payroll_calculation : PayrollCalculation(1)
+    employee : Employee(1)
+    
+    # Банковские реквизиты
+    bank_account : EmployeeBankAccount(1)
+    
+    # Суммы
+    payment_amount : Money(required, min=0)
+    currency : Currency(1)
+    
+    # Статус выплаты
+    payment_status : Enum[Pending,Sent,Processed,Failed,Returned,Cancelled] = Pending
+    
+    # Обработка банком
+    bank_reference : Text(max=200)
+    bank_status_code : Text(max=50)
+    bank_status_description : Text(max=500)
+    
+    # Даты
+    payment_date : Date(required)
+    value_date : Date # Дата поступления средств
+    processed_date : Date
+    
+    # Ошибки
+    error_code : Text(max=50)
+    error_description : Text(max=500)
+    retry_count : Int(min=0, default=0)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # 4. Payslip Delivery
+  entity Payslip {
+    doc = "Расчетные листки"
+    pk = id
+    
+    # Привязки
+    payroll_calculation : PayrollCalculation(1)
+    employee : Employee(1)
+    payroll_period : PayrollPeriod(1)
+    
+    # Основная информация
+    payslip_number : Code(auto_seq="PS-{YYYY}-{######}", unique)
+    
+    # Файлы
+    payslip_pdf : Attachment(0..1) # PDF файл
+    payslip_data : Json(required) # Структурированные данные
+    
+    # Доставка
+    delivery_method : Enum[Email,SelfService,Print,SMS,WhatsApp] = Email
+    delivery_status : Enum[NotSent,Sent,Delivered,Failed,Viewed] = NotSent
+    
+    # Электронная доставка
+    email_sent_at : DateTime
+    email_opened_at : DateTime
+    download_count : Int(min=0, default=0)
+    
+    # Безопасность
+    is_encrypted : Bool = true
+    encryption_key : Text(max=500)
+    access_password : Text(max=100) # Пароль для доступа к PDF
+    
+    # Цифровая подпись
+    is_digitally_signed : Bool = false
+    digital_signature : Text(max=1000)
+    signature_timestamp : DateTime
+    
+    # Статус
+    is_final : Bool = false
+    version : Int(default=1)
+    
+    # Согласие на получение
+    employee_consent : Bool = true
+    consent_date : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity PayslipTemplate {
+    doc = "Шаблоны расчетных листков"
+    pk = id
+    
+    template_name : Text(1..200, required, i18n)
+    description : Text(max=1000, i18n)
+    
+    # Привязка
+    legal_entity : Company(1)
+    
+    # Шаблон
+    template_type : Enum[PDF,HTML,Excel,Custom] = PDF
+    template_content : Text(max=50000) # HTML/XML шаблон
+    template_file : Attachment(0..1) # Файл шаблона
+    
+    # Настройки
+    language : Code(2, default="en")
+    currency_format : Text(max=50)
+    date_format : Text(max=50)
+    
+    # Секции для отображения
+    show_earnings_detail : Bool = true
+    show_deductions_detail : Bool = true
+    show_tax_detail : Bool = true
+    show_ytd_totals : Bool = true # Year-to-date
+    show_leave_balances : Bool = true
+    
+    # Брендинг
+    company_logo : Attachment(0..1)
+    header_text : Text(max=500)
+    footer_text : Text(max=500)
+    
+    # Статус
+    is_default : Bool = false
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  # 5. Payroll-to-GL Bridge
+  entity PayrollJournalEntry {
+    doc = "Проводки по заработной плате в GL"
+    pk = id
+    
+    # Привязка к расчетному периоду
+    payroll_period : PayrollPeriod(1)
+    
+    # Связь с GL
+    journal_entry : JournalEntry(1)
+    
+    # Тип проводки
+    entry_type : Enum[SalaryExpense,TaxLiability,SocialContributions,PayrollLiability,PayrollPayment] = SalaryExpense
+    
+    # Суммы
+    total_amount : Money(required, min=0)
+    currency : Currency(1)
+    
+    # Разбивка по департаментам
+    department_allocations : PayrollGLAllocation[]
+    
+    # Статус
+    posting_status : Enum[Draft,Posted,Reversed] = Draft
+    
+    # Обработка
+    posted_date : Date
+    posted_by : User(0..1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity PayrollGLAllocation {
+    doc = "Распределение расходов по заработной плате по департаментам"
+    pk = id
+    
+    payroll_journal_entry : PayrollJournalEntry(1, backref=department_allocations, cascade)
+    
+    # Аналитика
+    department : Department(1)
+    cost_center : Text(max=50)
+    
+    # GL счета
+    debit_account : Account(1)
+    credit_account : Account(1)
+    
+    # Сумма
+    allocation_amount : Money(required, min=0)
+    allocation_percentage : Decimal(5,2, min=0, max=100)
+    
+    # Описание
+    description : Text(max=500)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Действия модуля Payroll
+  action CreatePayrollPeriod(period_data: Json, legal_entity: Company, created_by: User) {
+    # Создание расчетного периода
+    period = create_payroll_period(period_data, legal_entity, created_by)
+    
+    # Проверка пересечений с другими периодами
+    if has_overlapping_periods(period) {
+      throw "Overlapping payroll periods detected"
+    }
+    
+    # Логирование
+    LogHREvent(Custom, null, {
+      "action": "payroll_period_created",
+      "period_code": period.period_code,
+      "period_start": period.period_start_date,
+      "period_end": period.period_end_date
+    }, period.period_start_date)
+    
+    emit Event.PayrollPeriodCreated(period.id, period.period_code)
+  }
+
+  action CalculatePayroll(period: PayrollPeriod, employees: Employee[], calculated_by: User) {
+    period.status = InProgress
+    period.calculation_started_at = now()
+    
+    total_employees = 0
+    total_gross = 0
+    total_net = 0
+    
+    for employee in employees {
+      # Расчет для каждого сотрудника
+      calculation = create_payroll_calculation(period, employee, calculated_by)
+      
+      # Получение базовых данных
+      calculation.base_salary = get_employee_base_salary(employee, period)
+      calculation.worked_hours = get_worked_hours(employee, period)
+      calculation.overtime_hours = get_overtime_hours(employee, period)
+      
+      # Расчет начислений
+      calculate_earnings(calculation)
+      
+      # Расчет удержаний
+      calculate_deductions(calculation)
+      
+      # Расчет налогов
+      calculate_taxes(calculation)
+      
+      # Финализация расчета
+      calculation.calculation_status = Calculated
+      
+      total_employees += 1
+      total_gross += calculation.gross_amount
+      total_net += calculation.net_amount
+    }
+    
+    # Обновление статистики периода
+    period.total_employees = total_employees
+    period.total_gross_amount = total_gross
+    period.total_net_amount = total_net
+    period.status = Calculated
+    period.calculation_completed_at = now()
+    
+    # Логирование
+    LogHREvent(PayrollProcessed, null, {
+      "action": "payroll_calculated",
+      "period_code": period.period_code,
+      "employees_count": total_employees,
+      "total_gross": total_gross,
+      "total_net": total_net
+    }, period.period_end_date)
+    
+    emit Event.PayrollCalculated(period.id, total_employees, total_net)
+  }
+
+  action GeneratePayslips(period: PayrollPeriod, template: PayslipTemplate, generated_by: User) {
+    calculations = get_period_calculations(period)
+    
+    for calculation in calculations {
+      # Создание расчетного листка
+      payslip = create_payslip(calculation, template, generated_by)
+      
+      # Генерация PDF
+      pdf_content = generate_payslip_pdf(calculation, template)
+      payslip.payslip_pdf = save_pdf_file(pdf_content, payslip.payslip_number)
+      
+      # Структурированные данные
+      payslip.payslip_data = serialize_payslip_data(calculation)
+      
+      # Шифрование если требуется
+      if template.legal_entity.encrypt_payslips {
+        encrypt_payslip(payslip)
+      }
+      
+      # Цифровая подпись
+      if template.legal_entity.sign_payslips {
+        sign_payslip(payslip, generated_by)
+      }
+      
+      payslip.is_final = true
+    }
+    
+    emit Event.PayslipsGenerated(period.id, calculations.length)
+  }
+
+  action DeliverPayslips(period: PayrollPeriod, delivery_method: Enum[Email,SelfService], delivered_by: User) {
+    payslips = get_period_payslips(period)
+    
+    successful_deliveries = 0
+    failed_deliveries = 0
+    
+    for payslip in payslips {
+      if delivery_method == Email {
+        result = send_payslip_email(payslip)
+        if result.success {
+          payslip.delivery_status = Sent
+          payslip.email_sent_at = now()
+          successful_deliveries += 1
+        } else {
+          payslip.delivery_status = Failed
+          failed_deliveries += 1
+        }
+      } else if delivery_method == SelfService {
+        # Уведомление в self-service портал
+        notify_payslip_available(payslip)
+        payslip.delivery_status = Sent
+        successful_deliveries += 1
+      }
+    }
+    
+    # Логирование
+    LogHREvent(Custom, null, {
+      "action": "payslips_delivered",
+      "period_code": period.period_code,
+      "delivery_method": delivery_method,
+      "successful": successful_deliveries,
+      "failed": failed_deliveries
+    }, today())
+    
+    emit Event.PayslipsDelivered(period.id, successful_deliveries, failed_deliveries)
+  }
+
+  action CreatePaymentBatch(period: PayrollPeriod, payment_date: Date, created_by: User) {
+    # Создание пакета выплат
+    batch = create_payment_batch(period, payment_date, created_by)
+    
+    # Получение всех утвержденных расчетов
+    calculations = get_approved_calculations(period)
+    
+    total_amount = 0
+    payment_count = 0
+    
+    for calculation in calculations {
+      # Создание выплаты для каждого сотрудника
+      payment = create_payroll_payment(batch, calculation)
+      payment.bank_account = calculation.employee.primary_bank_account
+      payment.payment_amount = calculation.net_amount
+      
+      total_amount += payment.payment_amount
+      payment_count += 1
+    }
+    
+    # Обновление статистики пакета
+    batch.total_payments = payment_count
+    batch.total_amount = total_amount
+    batch.batch_status = Ready
+    
+    # Генерация банковского файла
+    payment_file = generate_bank_payment_file(batch)
+    batch.payment_file = payment_file
+    
+    emit Event.PaymentBatchCreated(batch.id, payment_count, total_amount)
+  }
+
+  action PostPayrollToGL(period: PayrollPeriod, posted_by: User) {
+    # Создание проводок по заработной плате
+    
+    # 1. Проводка расходов на зарплату
+    salary_entry = create_payroll_journal_entry(period, SalaryExpense, posted_by)
+    
+    # 2. Проводка налоговых обязательств
+    tax_entry = create_payroll_journal_entry(period, TaxLiability, posted_by)
+    
+    # 3. Проводка обязательств по зарплате
+    liability_entry = create_payroll_journal_entry(period, PayrollLiability, posted_by)
+    
+    # Распределение по департаментам
+    create_department_allocations(salary_entry, period)
+    
+    # Отправка в GL модуль
+    PostJournalEntry(salary_entry.journal_entry)
+    PostJournalEntry(tax_entry.journal_entry)
+    PostJournalEntry(liability_entry.journal_entry)
+    
+    # Логирование
+    LogHREvent(Custom, null, {
+      "action": "payroll_posted_to_gl",
+      "period_code": period.period_code,
+      "total_amount": period.total_gross_amount
+    }, today())
+    
+    emit Event.PayrollPostedToGL(period.id, period.total_gross_amount)
+  }
+
+  # Workflow для обработки заработной платы
+  workflow PayrollProcessing for PayrollPeriod initial=Open {
+    Open -> InProgress on action StartCalculation()
+    InProgress -> Calculated on action CompleteCalculation() if all_calculations_done()
+    Calculated -> Approved on action ApprovePayroll() if has_role("Payroll_Manager")
+    Approved -> Paid on action ProcessPayments() if payment_batch_completed()
+    Paid -> Closed on action ClosePayrollPeriod() after 30 days
+  }
+
+  # UI Forms
+  form PayrollPeriodForm for PayrollPeriod layout=2col {
+    group "Основная информация" {
+      period_code, period_name, period_type
+      legal_entity
+    }
+    
+    group "Даты" {
+      period_start_date, period_end_date, pay_date
+    }
+    
+    group "Статус" {
+      status
+    }
+  }
+
+  form PayrollCalculationForm for PayrollCalculation layout=2col {
+    group "Основная информация" {
+      payroll_period, employee
+    }
+    
+    group "Базовые данные" {
+      base_salary, hourly_rate
+      worked_hours, overtime_hours
+    }
+    
+    group "Итоговые суммы" {
+      total_earnings, total_deductions, total_taxes
+      gross_amount, net_amount
+    }
+    
+    group "Выплата" {
+      payment_method, payment_date
+      payment_reference
+    }
+  }
+
+  list PayrollPeriodList columns={period_code,period_name,period_start_date,period_end_date,pay_date,status,total_employees,total_net_amount}
+       filters={status,legal_entity,period_start_date}
+       sort=period_start_date desc
+       page=25
+
+  list PayrollCalculationList columns={employee.full_name,payroll_period.period_code,base_salary,gross_amount,net_amount,calculation_status}
+       filters={payroll_period,employee,calculation_status}
+       sort=employee.full_name asc
+       page=50
+
+  list PayslipList columns={payslip_number,employee.full_name,payroll_period.period_code,delivery_method,delivery_status,created_at}
+       filters={payroll_period,employee,delivery_status}
+       sort=created_at desc
+       page=50
+
+  list PayrollPaymentList columns={employee.full_name,payment_amount,payment_date,payment_status,bank_reference}
+       filters={payment_batch,payment_status,payment_date}
+       sort=payment_date desc
+       page=100
+} 

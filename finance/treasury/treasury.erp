@@ -1,0 +1,731 @@
+module Treasury {
+  doc = "Cash & Bank Management - управление денежными средствами и банковскими операциями"
+
+  # Bank Account Registry
+  entity BankAccount {
+    doc = "Банковские счета компании"
+    pk = id
+    
+    company : Company(1)
+    
+    # Основные данные
+    account_number : Text(1..50, required, unique)
+    account_name : Text(1..200, required)
+    bank : Bank(1)
+    
+    # Тип счёта
+    account_type : Enum[Current,Savings,Deposit,Credit,Foreign,Transit] = Current
+    currency : Currency(1)
+    
+    # Настройки
+    is_active : Bool = true
+    is_main : Bool = false # Основной счёт компании
+    
+    # Лимиты и остатки
+    overdraft_limit : Money(min=0, default=0)
+    minimum_balance : Money(min=0, default=0)
+    current_balance : Money(default=0)
+    available_balance : Money(calc=current_balance + overdraft_limit)
+    
+    # Банковские настройки
+    swift_code : Code(max=11)
+    iban : IBAN
+    correspondent_bank : Text(max=200)
+    
+    # Подписанты
+    signatories : BankAccountSignatory*
+    signature_rules : Json # Правила подписания
+    
+    # Интеграция
+    online_banking_enabled : Bool = false
+    api_connection : Json # Настройки API подключения
+    statement_import_format : Enum[MT940,CAMT053,CSV,Excel,API] = MT940
+    
+    # Настройки платежей
+    payment_formats : Enum[MT101,PAIN001,CSV,API][]
+    auto_reconciliation : Bool = true
+    
+    # Аудит
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity Bank {
+    doc = "Справочник банков"
+    pk = id
+    
+    # Основные данные
+    bank_code : Code(max=20, unique, required)
+    name : Text(1..200, required, i18n)
+    short_name : Text(max=50)
+    
+    # Банковские коды
+    swift_code : Code(max=11, unique)
+    correspondent_code : Text(max=20)
+    country_code : Code(2, required)
+    
+    # Контакты
+    address : Address
+    phone : Phone
+    website : URL
+    
+    # Настройки интеграции
+    supports_api : Bool = false
+    api_endpoint : URL
+    supported_formats : Enum[MT940,CAMT053,MT101,PAIN001,CSV][]
+    
+    # Статус
+    is_active : Bool = true
+    is_correspondent : Bool = false
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity BankAccountSignatory {
+    doc = "Подписанты банковского счёта"
+    pk = id
+    
+    bank_account : BankAccount(1, backref=signatories, cascade)
+    user : User(1)
+    
+    # Права подписи
+    signature_type : Enum[Single,Joint,Either] = Single
+    amount_limit : Money(min=0)
+    
+    # Статус
+    is_active : Bool = true
+    effective_date : Date(required)
+    expiry_date : Date
+    
+    # Документы
+    signature_card : Attachment(0..1)
+    power_of_attorney : Attachment(0..1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Statement Import
+  entity BankStatement {
+    doc = "Банковская выписка"
+    pk = id
+    
+    bank_account : BankAccount(1)
+    
+    # Основные данные
+    statement_number : Text(max=50)
+    statement_date : Date(required)
+    period_from : Date(required)
+    period_to : Date(required)
+    
+    # Остатки
+    opening_balance : Money(required)
+    closing_balance : Money(required)
+    
+    # Статистика
+    total_debits : Money(default=0)
+    total_credits : Money(default=0)
+    transaction_count : Int(default=0)
+    
+    # Импорт
+    import_method : Enum[Manual,File,API,Email] = File
+    import_file : Attachment(0..1)
+    import_date : DateTime(auto_create)
+    import_status : Enum[Imported,Processing,Processed,Failed] = Imported
+    
+    # Сверка
+    reconciliation_status : Enum[NotReconciled,PartiallyReconciled,Reconciled] = NotReconciled
+    reconciled_amount : Money(default=0)
+    unreconciled_amount : Money(calc=abs(total_credits - total_debits) - reconciled_amount)
+    
+    # Строки выписки
+    lines : BankStatementLine*
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity BankStatementLine {
+    doc = "Строка банковской выписки"
+    pk = id
+    
+    statement : BankStatement(1, backref=lines, cascade)
+    line_number : Int(min=1, required)
+    
+    # Основные данные
+    transaction_date : Date(required)
+    value_date : Date(required)
+    
+    # Суммы
+    debit_amount : Money(min=0, default=0)
+    credit_amount : Money(min=0, default=0)
+    balance : Money
+    
+    # Описание операции
+    description : Text(1..500, required)
+    bank_reference : Text(max=100)
+    counterparty_name : Text(max=200)
+    counterparty_account : Text(max=50)
+    
+    # Коды операций
+    transaction_code : Text(max=20)
+    purpose_code : Text(max=20)
+    
+    # Сверка
+    reconciliation_status : Enum[NotMatched,Matched,ManualMatch,Exception] = NotMatched
+    matched_entry : JournalEntry(0..1)
+    match_confidence : Decimal(3,2, min=0, max=1)
+    
+    # Платёж (если это исходящий платёж)
+    payment : Payment(0..1)
+    customer_payment : CustomerPayment(0..1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity StatementImportRule {
+    doc = "Правила импорта банковских выписок"
+    pk = id
+    
+    bank_account : BankAccount(1)
+    
+    # Основные данные
+    rule_name : Text(1..100, required)
+    description : Text(max=500)
+    
+    # Условия срабатывания
+    transaction_pattern : Text(max=200) # Regex для описания
+    amount_min : Money(min=0)
+    amount_max : Money(min=0)
+    counterparty_pattern : Text(max=200)
+    
+    # Действия
+    auto_create_entry : Bool = false
+    debit_account : Account(0..1)
+    credit_account : Account(0..1)
+    
+    # Сегменты по умолчанию
+    default_cost_center : Segment(0..1)
+    default_project : Segment(0..1)
+    
+    # Настройки
+    is_active : Bool = true
+    priority : Int(min=1, max=100, default=50)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Auto-Reconciliation
+  entity BankReconciliation {
+    doc = "Сверка банковских операций"
+    pk = id
+    
+    bank_account : BankAccount(1)
+    
+    # Период сверки
+    reconciliation_date : Date(required)
+    period_from : Date(required)
+    period_to : Date(required)
+    
+    # Остатки
+    book_balance : Money(required) # Остаток по книгам
+    bank_balance : Money(required) # Остаток по банку
+    difference : Money(calc=bank_balance - book_balance)
+    
+    # Статус
+    status : Enum[InProgress,Balanced,Unbalanced,Approved] = InProgress
+    
+    # Корректировки
+    adjustments : BankReconciliationAdjustment*
+    
+    # Неоплаченные чеки и депозиты в пути
+    outstanding_checks : Money(default=0)
+    deposits_in_transit : Money(default=0)
+    
+    # Аудит
+    prepared_by : User(1)
+    reviewed_by : User(0..1)
+    approved_by : User(0..1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity BankReconciliationAdjustment {
+    doc = "Корректировки при сверке"
+    pk = id
+    
+    reconciliation : BankReconciliation(1, backref=adjustments, cascade)
+    
+    # Тип корректировки
+    adjustment_type : Enum[BankError,BookError,TimingDifference,Fee,Interest,Other]
+    description : Text(1..500, required)
+    
+    # Сумма
+    adjustment_amount : Money(required)
+    
+    # Проводка
+    journal_entry : JournalEntry(0..1)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Cash Positioning
+  entity CashForecast {
+    doc = "Прогноз денежных потоков"
+    pk = id
+    
+    company : Company(1)
+    
+    # Период прогноза
+    forecast_name : Text(1..100, required)
+    forecast_date : Date(required, default=today())
+    period_from : Date(required)
+    period_to : Date(required)
+    
+    # Валюта
+    currency : Currency(1)
+    
+    # Версия прогноза
+    version : Int(default=1)
+    is_current : Bool = true
+    
+    # Статус
+    status : Enum[Draft,Active,Approved,Archived] = Draft
+    
+    # Строки прогноза
+    lines : CashForecastLine*
+    
+    # Итоги
+    total_inflows : Money(calc=sum(lines.where(amount > 0).amount))
+    total_outflows : Money(calc=abs(sum(lines.where(amount < 0).amount)))
+    net_flow : Money(calc=total_inflows - total_outflows)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity CashForecastLine {
+    doc = "Строка прогноза денежных потоков"
+    pk = id
+    
+    forecast : CashForecast(1, backref=lines, cascade)
+    
+    # Основные данные
+    forecast_date : Date(required)
+    description : Text(1..500, required)
+    
+    # Тип потока
+    flow_type : Enum[CustomerPayments,VendorPayments,Salaries,Taxes,Loans,Investments,Other]
+    
+    # Сумма (положительная - приход, отрицательная - расход)
+    amount : Money(required)
+    confidence_level : Enum[High,Medium,Low] = Medium
+    
+    # Источник данных
+    source_type : Enum[Manual,AR,AP,Payroll,Budget,Historical] = Manual
+    source_reference : Text(max=100)
+    
+    # Банковский счёт
+    bank_account : BankAccount(0..1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity CashPosition {
+    doc = "Позиция по денежным средствам"
+    pk = id
+    
+    company : Company(1)
+    position_date : Date(required, default=today())
+    currency : Currency(1)
+    
+    # Остатки по счетам
+    bank_balances : CashPositionDetail*
+    
+    # Итоги
+    total_cash : Money(calc=sum(bank_balances.balance))
+    committed_cash : Money(default=0) # Зарезервированные средства
+    available_cash : Money(calc=total_cash - committed_cash)
+    
+    # Прогноз на короткие периоды
+    forecast_1day : Money
+    forecast_1week : Money
+    forecast_1month : Money
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity CashPositionDetail {
+    doc = "Детали позиции по счету"
+    pk = id
+    
+    position : CashPosition(1, backref=bank_balances, cascade)
+    bank_account : BankAccount(1)
+    
+    balance : Money(required)
+    available_balance : Money(required)
+    
+    # Ограничения
+    minimum_balance : Money(default=0)
+    overdraft_limit : Money(default=0)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Payment Factory
+  entity PaymentFactory {
+    doc = "Фабрика платежей - централизованная обработка всех исходящих платежей"
+    pk = id
+    
+    company : Company(1)
+    
+    # Основные данные
+    factory_name : Text(1..100, required)
+    description : Text(max=500)
+    
+    # Настройки
+    is_active : Bool = true
+    auto_processing : Bool = false
+    
+    # Лимиты обработки
+    daily_limit : Money(min=0)
+    transaction_limit : Money(min=0)
+    
+    # Очереди платежей
+    queues : PaymentQueue*
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity PaymentQueue {
+    doc = "Очередь платежей"
+    pk = id
+    
+    factory : PaymentFactory(1, backref=queues, cascade)
+    
+    # Настройки очереди
+    queue_name : Text(1..100, required)
+    priority : Int(min=1, max=100, default=50)
+    
+    # Фильтры
+    payment_type : Enum[AP,Payroll,Tax,Loan,Investment,Other]
+    currency : Currency(0..1)
+    amount_min : Money(min=0)
+    amount_max : Money(min=0)
+    
+    # Банковский счёт для списания
+    default_bank_account : BankAccount(1)
+    
+    # Расписание обработки
+    processing_schedule : Json # Cron-like расписание
+    
+    # Статус
+    is_active : Bool = true
+    last_processed : DateTime
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity PaymentBatch {
+    doc = "Пакет платежей для отправки в банк"
+    pk = id
+    
+    company : Company(1)
+    bank_account : BankAccount(1)
+    
+    # Основные данные
+    batch_number : Code(auto_seq="PB-{YYYY}-{####}")
+    batch_date : Date(required, default=today())
+    value_date : Date(required)
+    
+    # Статус
+    status : Enum[Draft,Ready,Sent,Confirmed,Failed,Cancelled] = Draft
+    
+    # Итоги
+    payment_count : Int(default=0)
+    total_amount : Money(default=0)
+    
+    # Банковские данные
+    bank_file : Attachment(0..1)
+    bank_reference : Text(max=100)
+    bank_response : Json
+    
+    # Платежи в пакете
+    payments : Payment[]
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  # FX & Hedging (lite)
+  entity FXDeal {
+    doc = "Валютная сделка"
+    pk = id
+    
+    company : Company(1)
+    
+    # Основные данные
+    deal_number : Code(auto_seq="FX-{YYYY}-{####}")
+    deal_date : Date(required, default=today())
+    value_date : Date(required)
+    
+    # Тип сделки
+    deal_type : Enum[Spot,Forward,Swap,Option] = Spot
+    
+    # Валютная пара
+    base_currency : Currency(1)
+    quote_currency : Currency(1)
+    
+    # Суммы
+    base_amount : Money(required, min=0)
+    quote_amount : Money(required, min=0)
+    exchange_rate : Decimal(15,6, calc=quote_amount / base_amount)
+    
+    # Контрагент
+    counterparty : Text(1..200, required) # Банк или брокер
+    
+    # Статус
+    status : Enum[Draft,Confirmed,Settled,Cancelled] = Draft
+    
+    # Банковские счета
+    base_currency_account : BankAccount(1)
+    quote_currency_account : BankAccount(1)
+    
+    # Результат
+    settlement_date : Date
+    realized_pnl : Money(default=0) # Реализованная прибыль/убыток
+    
+    # Хеджирование
+    is_hedge : Bool = false
+    hedged_exposure : Text(max=500) # Описание хеджируемого риска
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity FXExposure {
+    doc = "Валютные риски"
+    pk = id
+    
+    company : Company(1)
+    currency : Currency(1)
+    
+    # Позиция
+    exposure_date : Date(required, default=today())
+    net_exposure : Money(required) # Чистая позиция
+    
+    # Компоненты экспозиции
+    receivables : Money(default=0)
+    payables : Money(default=0)
+    cash_balances : Money(default=0)
+    forwards : Money(default=0)
+    
+    # Анализ рисков
+    var_1day : Money # Value at Risk на 1 день
+    var_10day : Money # Value at Risk на 10 дней
+    
+    # Хеджирование
+    hedge_ratio : Decimal(3,2, min=0, max=1, default=0) # Процент захеджированности
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Действия модуля Treasury
+  action ImportBankStatement(bank_account: BankAccount, file: Attachment, format: Enum[MT940,CAMT053,CSV]) {
+    # Парсинг файла выписки
+    parsed_data = parse_statement_file(file, format)
+    
+    # Создание выписки
+    statement = create_bank_statement(bank_account, parsed_data)
+    
+    # Создание строк
+    for line_data in parsed_data.lines {
+      line = create_statement_line(statement, line_data)
+      
+      # Автоматическое сопоставление
+      if bank_account.auto_reconciliation {
+        match_result = auto_match_transaction(line)
+        if match_result.confidence > 0.8 {
+          line.reconciliation_status = Matched
+          line.matched_entry = match_result.journal_entry
+          line.match_confidence = match_result.confidence
+        }
+      }
+    }
+    
+    statement.import_status = Processed
+    
+    emit Event.BankStatementImported(statement.id, bank_account.id)
+  }
+
+  action ReconcileBankAccount(bank_account: BankAccount, period_from: Date, period_to: Date) {
+    # Создание сверки
+    reconciliation = create_bank_reconciliation(bank_account, period_from, period_to)
+    
+    # Получение остатков
+    book_balance = get_gl_balance(bank_account.gl_account, period_to)
+    bank_balance = get_latest_bank_balance(bank_account, period_to)
+    
+    reconciliation.book_balance = book_balance
+    reconciliation.bank_balance = bank_balance
+    
+    # Автоматические корректировки
+    auto_adjustments = identify_reconciliation_items(bank_account, period_from, period_to)
+    
+    for adjustment in auto_adjustments {
+      create_reconciliation_adjustment(reconciliation, adjustment)
+    }
+    
+    # Проверка баланса
+    if abs(reconciliation.difference) < 0.01 {
+      reconciliation.status = Balanced
+    } else {
+      reconciliation.status = Unbalanced
+    }
+    
+    emit Event.BankReconciliationCompleted(reconciliation.id)
+  }
+
+  action GenerateCashForecast(company: Company, period_from: Date, period_to: Date) {
+    # Создание прогноза
+    forecast = create_cash_forecast(company, period_from, period_to)
+    
+    # Прогноз поступлений от клиентов (AR)
+    ar_forecast = generate_ar_forecast(company, period_from, period_to)
+    for ar_line in ar_forecast {
+      create_forecast_line(forecast, ar_line)
+    }
+    
+    # Прогноз платежей поставщикам (AP)
+    ap_forecast = generate_ap_forecast(company, period_from, period_to)
+    for ap_line in ap_forecast {
+      create_forecast_line(forecast, ap_line)
+    }
+    
+    # Прогноз зарплаты
+    payroll_forecast = generate_payroll_forecast(company, period_from, period_to)
+    for payroll_line in payroll_forecast {
+      create_forecast_line(forecast, payroll_line)
+    }
+    
+    forecast.status = Active
+    
+    emit Event.CashForecastGenerated(forecast.id)
+  }
+
+  action ProcessPaymentBatch(batch: PaymentBatch) when batch.status == Ready {
+    # Генерация банковского файла
+    bank_file = generate_payment_file(batch)
+    batch.bank_file = bank_file
+    
+    # Отправка в банк
+    if batch.bank_account.online_banking_enabled {
+      # API отправка
+      api_result = send_via_api(batch)
+      batch.bank_reference = api_result.reference
+      batch.bank_response = api_result.response
+      
+      if api_result.success {
+        batch.status = Sent
+      } else {
+        batch.status = Failed
+      }
+    } else {
+      # Файловая отправка
+      batch.status = Sent
+      # Файл нужно отправить вручную
+    }
+    
+    # Обновление статусов платежей
+    for payment in batch.payments {
+      payment.status = Sent
+      payment.bank_reference = batch.bank_reference
+    }
+    
+    emit Event.PaymentBatchProcessed(batch.id, batch.status)
+  }
+
+  action ExecuteFXDeal(deal: FXDeal) when deal.status == Confirmed {
+    # Проводки по валютной сделке
+    if deal.deal_type == Spot {
+      # Немедленное исполнение
+      create_fx_settlement_entries(deal)
+      deal.status = Settled
+      deal.settlement_date = today()
+    } else if deal.deal_type == Forward {
+      # Форвардная сделка - исполнение на value_date
+      schedule_forward_settlement(deal)
+    }
+    
+    # Расчёт P&L
+    if deal.is_hedge {
+      calculate_hedge_effectiveness(deal)
+    }
+    
+    emit Event.FXDealExecuted(deal.id, deal.deal_type)
+  }
+
+  # UI Forms
+  form BankAccountForm for BankAccount layout=2col {
+    group "Основная информация" {
+      account_number, account_name, bank
+      account_type, currency
+    }
+    
+    group "Лимиты и остатки" {
+      current_balance, overdraft_limit, minimum_balance
+    }
+    
+    group "Настройки" {
+      is_active, is_main
+      online_banking_enabled, auto_reconciliation
+    }
+    
+    group "Интеграция" collapsible {
+      statement_import_format, payment_formats
+      api_connection
+    }
+  }
+
+  form BankStatementForm for BankStatement layout=1col {
+    group "Заголовок" {
+      bank_account, statement_date
+      period_from, period_to
+      opening_balance, closing_balance
+    }
+    
+    group "Строки выписки" {
+      lines # Табличная часть
+    }
+  }
+
+  list BankAccountList columns={account_number,account_name,bank.name,currency.code,current_balance}
+       filters={bank,currency,is_active}
+       sort=account_number asc
+       page=25
+
+  list BankStatementList columns={statement_date,bank_account.account_number,transaction_count,closing_balance}
+       filters={bank_account,statement_date}
+       sort=statement_date desc
+       page=25
+
+  list FXDealList columns={deal_number,deal_date,deal_type,base_currency.code,quote_currency.code,exchange_rate,status}
+       filters={deal_type,status,base_currency,quote_currency}
+       sort=deal_date desc
+       page=25
+} 

@@ -1,0 +1,701 @@
+module Reporting {
+  doc = "Reporting & Analytics - отчётность и аналитика"
+
+  # Финансовая отчётность
+  entity FinancialReport {
+    doc = "Финансовые отчёты"
+    pk = id
+    
+    company : Company(1)
+    
+    # Основные данные
+    report_code : Code(max=20, unique, required)
+    report_name : Text(1..200, required, i18n)
+    report_type : Enum[BalanceSheet,IncomeStatement,CashFlow,EquityStatement,TrialBalance,Custom] = BalanceSheet
+    
+    # Период отчёта
+    period_type : Enum[Month,Quarter,Year,Custom] = Month
+    reporting_date : Date(required)
+    period_from : Date(required)
+    period_to : Date(required)
+    
+    # Стандарт учёта
+    accounting_standard : Enum[IFRS,US_GAAP,KZ_GAAP,RU_GAAP] = IFRS
+    
+    # Валюта отчёта
+    reporting_currency : Currency(1)
+    presentation_currency : Currency(0..1) # Валюта представления (если отличается)
+    
+    # Консолидация
+    consolidation_scope : Enum[Individual,Consolidated,Combined] = Individual
+    include_subsidiaries : Company[]
+    
+    # Статус
+    status : Enum[Draft,InProgress,Completed,Published,Archived] = Draft
+    
+    # Версии
+    version : Int(default=1)
+    is_final : Bool = false
+    
+    # Строки отчёта
+    lines : FinancialReportLine*
+    
+    # Настройки отображения
+    show_comparatives : Bool = true # Сравнительные данные
+    comparative_period : Enum[PreviousMonth,PreviousQuarter,PreviousYear,Custom] = PreviousYear
+    
+    # Аудит
+    prepared_by : User(1)
+    reviewed_by : User(0..1)
+    approved_by : User(0..1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity FinancialReportLine {
+    doc = "Строка финансового отчёта"
+    pk = id
+    
+    report : FinancialReport(1, backref=lines, cascade)
+    
+    # Позиция в отчёте
+    line_number : Text(max=20, required) # 1.1, 1.2.1, etc.
+    line_name : Text(1..200, required, i18n)
+    
+    # Иерархия
+    parent_line : FinancialReportLine(0..1)
+    level : Int(min=1, max=10, default=1)
+    is_total : Bool = false # Итоговая строка
+    
+    # Формула расчёта
+    calculation_type : Enum[AccountBalance,Formula,Manual,Rollup] = AccountBalance
+    account_filter : Json # Фильтр по счетам
+    formula : Text(max=1000) # Формула для расчёта
+    
+    # Значения
+    current_amount : Money(default=0)
+    comparative_amount : Money(default=0)
+    variance_amount : Money(calc=current_amount - comparative_amount)
+    variance_percentage : Decimal(5,2, calc=variance_amount / comparative_amount * 100)
+    
+    # Настройки отображения
+    is_visible : Bool = true
+    is_bold : Bool = false
+    indent_level : Int(min=0, max=10, default=0)
+    
+    # Drill-down
+    drill_down_available : Bool = false
+    drill_down_query : Json # Запрос для детализации
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity ReportTemplate {
+    doc = "Шаблоны отчётов"
+    pk = id
+    
+    # Основные данные
+    template_name : Text(1..200, required)
+    template_type : Enum[FinancialReport,OperationalReport,KPIReport,Custom] = FinancialReport
+    description : Text(max=500)
+    
+    # Стандарт
+    accounting_standard : Enum[IFRS,US_GAAP,KZ_GAAP,RU_GAAP,Custom] = IFRS
+    country_code : Code(2) # KZ, RU, US
+    
+    # Структура шаблона
+    template_structure : Json # JSON структура отчёта
+    
+    # Настройки
+    is_system : Bool = false # Системный шаблон
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  # Операционные отчёты
+  entity OperationalReport {
+    doc = "Операционные отчёты"
+    pk = id
+    
+    company : Company(1)
+    
+    # Основные данные
+    report_name : Text(1..200, required)
+    report_type : Enum[GeneralLedger,TrialBalance,AccountMovement,JournalRegister,AgedReceivables,AgedPayables,CashFlow,BankReconciliation,Custom]
+    
+    # Период
+    period_from : Date(required)
+    period_to : Date(required)
+    
+    # Фильтры
+    account_filter : Account[]
+    segment_filter : Segment[]
+    currency_filter : Currency(0..1)
+    
+    # Параметры
+    show_zero_balances : Bool = false
+    show_inactive_accounts : Bool = false
+    group_by : Enum[Account,Date,Segment,Currency,None] = Account
+    
+    # Статус
+    status : Enum[Running,Completed,Failed] = Running
+    
+    # Результат
+    result_data : Json # Данные отчёта в JSON
+    result_file : Attachment(0..1) # Файл отчёта
+    
+    # Время выполнения
+    start_time : DateTime(auto_create)
+    end_time : DateTime
+    execution_time_seconds : Int(calc=(end_time - start_time).seconds)
+    
+    created_at : DateTime(auto_create)
+    created_by : User(1)
+  }
+
+  entity AgedReport {
+    doc = "Отчёты по срокам задолженности"
+    pk = id
+    
+    company : Company(1)
+    
+    # Тип отчёта
+    report_type : Enum[AgedReceivables,AgedPayables] = AgedReceivables
+    as_of_date : Date(required, default=today())
+    
+    # Настройки периодов
+    aging_periods : Json # Конфигурация периодов старения
+    
+    # Фильтры
+    customer_filter : Customer[] # Для дебиторки
+    vendor_filter : Vendor[] # Для кредиторки
+    currency_filter : Currency(0..1)
+    
+    # Результаты
+    total_amount : Money(default=0)
+    current_amount : Money(default=0) # Не просроченные
+    overdue_30_amount : Money(default=0)
+    overdue_60_amount : Money(default=0)
+    overdue_90_amount : Money(default=0)
+    overdue_120_plus_amount : Money(default=0)
+    
+    # Строки отчёта
+    lines : AgedReportLine*
+    
+    # Статус
+    status : Enum[Running,Completed,Failed] = Running
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity AgedReportLine {
+    doc = "Строка отчёта по срокам задолженности"
+    pk = id
+    
+    report : AgedReport(1, backref=lines, cascade)
+    
+    # Контрагент
+    customer : Customer(0..1)
+    vendor : Vendor(0..1)
+    
+    # Документ
+    invoice_number : Text(max=100)
+    invoice_date : Date
+    due_date : Date
+    
+    # Суммы по периодам
+    total_amount : Money(required)
+    current_amount : Money(default=0)
+    overdue_30_amount : Money(default=0)
+    overdue_60_amount : Money(default=0)
+    overdue_90_amount : Money(default=0)
+    overdue_120_plus_amount : Money(default=0)
+    
+    # Дни просрочки
+    days_overdue : Int(calc=(report.as_of_date - due_date).days)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # KPI & Unit-Economy
+  entity KPIReport {
+    doc = "Отчёты по KPI и unit-экономике"
+    pk = id
+    
+    company : Company(1)
+    
+    # Основные данные
+    report_name : Text(1..200, required)
+    report_period : Enum[Daily,Weekly,Monthly,Quarterly,Yearly] = Monthly
+    period_from : Date(required)
+    period_to : Date(required)
+    
+    # Категория KPI
+    kpi_category : Enum[Financial,Operational,Customer,Growth,Efficiency] = Financial
+    
+    # Метрики
+    metrics : KPIMetric*
+    
+    # Статус
+    status : Enum[Draft,Published,Archived] = Draft
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity KPIMetric {
+    doc = "Метрики KPI"
+    pk = id
+    
+    report : KPIReport(1, backref=metrics, cascade)
+    
+    # Основные данные
+    metric_name : Text(1..100, required)
+    metric_code : Code(max=50, required)
+    description : Text(max=500)
+    
+    # Тип метрики
+    metric_type : Enum[Revenue,Cost,Margin,Ratio,Count,Percentage,Currency] = Currency
+    
+    # Значения
+    current_value : Decimal(15,4, required)
+    target_value : Decimal(15,4)
+    previous_value : Decimal(15,4) # Значение за предыдущий период
+    
+    # Расчётные поля
+    variance_to_target : Decimal(15,4, calc=current_value - target_value)
+    variance_to_previous : Decimal(15,4, calc=current_value - previous_value)
+    growth_rate : Decimal(5,2, calc=(current_value - previous_value) / previous_value * 100)
+    
+    # Единица измерения
+    unit_of_measure : Text(max=20) # %, KZT, шт., etc.
+    
+    # Формула расчёта
+    calculation_formula : Text(max=1000)
+    data_source : Enum[GL,AR,AP,CRM,Manual] = GL
+    
+    # Статус
+    status_indicator : Enum[Green,Yellow,Red] = Green # На основе достижения цели
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity UnitEconomicsReport {
+    doc = "Отчёт по unit-экономике"
+    pk = id
+    
+    company : Company(1)
+    
+    # Период
+    report_date : Date(required, default=today())
+    period_from : Date(required)
+    period_to : Date(required)
+    
+    # Сегментация
+    customer_segment : CustomerGroup(0..1)
+    product_segment : Text(max=100)
+    
+    # Основные метрики
+    # Acquisition
+    customer_acquisition_cost : Money(default=0) # CAC
+    ltv_cac_ratio : Decimal(4,2, calc=customer_lifetime_value / customer_acquisition_cost)
+    
+    # Lifetime Value
+    customer_lifetime_value : Money(default=0) # LTV
+    average_revenue_per_user : Money(default=0) # ARPU
+    
+    # Retention
+    churn_rate : Decimal(5,2, default=0) # % оттока
+    retention_rate : Decimal(5,2, calc=100 - churn_rate)
+    
+    # Margins
+    gross_margin : Decimal(5,2, default=0) # % валовой маржи
+    contribution_margin : Decimal(5,2, default=0) # % маржинального дохода
+    
+    # Growth
+    monthly_recurring_revenue : Money(default=0) # MRR
+    annual_recurring_revenue : Money(calc=monthly_recurring_revenue * 12) # ARR
+    
+    # Payback
+    payback_period_months : Decimal(4,1, calc=customer_acquisition_cost / average_revenue_per_user)
+    
+    # Детализация
+    details : UnitEconomicsDetail*
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity UnitEconomicsDetail {
+    doc = "Детализация unit-экономики"
+    pk = id
+    
+    report : UnitEconomicsReport(1, backref=details, cascade)
+    
+    # Метрика
+    metric_name : Text(1..100, required)
+    metric_value : Decimal(15,4, required)
+    metric_currency : Currency(0..1)
+    
+    # Расчёт
+    calculation_method : Text(max=500)
+    data_points : Int # Количество точек данных
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Export & API
+  entity ReportExport {
+    doc = "Экспорт отчётов"
+    pk = id
+    
+    # Отчёт
+    report_type : Enum[FinancialReport,OperationalReport,KPIReport,AgedReport,Custom]
+    report_id : Text(max=100, required)
+    
+    # Формат экспорта
+    export_format : Enum[PDF,Excel,CSV,JSON,XML] = PDF
+    
+    # Настройки экспорта
+    include_details : Bool = true
+    include_charts : Bool = false
+    page_orientation : Enum[Portrait,Landscape] = Portrait
+    
+    # Результат
+    export_file : Attachment(0..1)
+    file_size : Int(min=0)
+    
+    # Статус
+    status : Enum[Pending,InProgress,Completed,Failed] = Pending
+    
+    # Время выполнения
+    start_time : DateTime(auto_create)
+    end_time : DateTime
+    
+    # Ошибка
+    error_message : Text(max=1000)
+    
+    created_at : DateTime(auto_create)
+    created_by : User(1)
+  }
+
+  entity ReportAPI {
+    doc = "API для отчётов"
+    pk = id
+    
+    # Основные данные
+    api_name : Text(1..100, required)
+    endpoint_path : Text(1..200, required) # /api/reports/financial
+    http_method : Enum[GET,POST] = GET
+    
+    # Отчёт
+    report_type : Enum[FinancialReport,OperationalReport,KPIReport,AgedReport,Custom]
+    
+    # Параметры
+    required_parameters : Json # Обязательные параметры
+    optional_parameters : Json # Опциональные параметры
+    
+    # Формат ответа
+    response_format : Enum[JSON,XML,CSV] = JSON
+    
+    # Аутентификация
+    requires_authentication : Bool = true
+    required_permissions : Text[]
+    
+    # Лимиты
+    rate_limit_per_hour : Int(min=0, default=100)
+    max_response_size_mb : Int(min=1, max=100, default=10)
+    
+    # Кеширование
+    cache_duration_minutes : Int(min=0, max=1440, default=15)
+    
+    # Статус
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity ReportAPICall {
+    doc = "Вызовы API отчётов"
+    pk = id
+    
+    api : ReportAPI(1)
+    
+    # Запрос
+    request_timestamp : DateTime(auto_create)
+    request_parameters : Json
+    user : User(0..1)
+    api_key : Text(max=100)
+    
+    # IP и сессия
+    ip_address : Text(max=45)
+    user_agent : Text(max=500)
+    
+    # Ответ
+    response_timestamp : DateTime
+    response_status : Int # HTTP status code
+    response_size_bytes : Int(min=0)
+    
+    # Время выполнения
+    execution_time_ms : Int(min=0)
+    
+    # Кеширование
+    served_from_cache : Bool = false
+    
+    # Ошибка
+    error_message : Text(max=1000)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity ReportSchedule {
+    doc = "Расписание автоматических отчётов"
+    pk = id
+    
+    company : Company(1)
+    
+    # Основные данные
+    schedule_name : Text(1..200, required)
+    description : Text(max=500)
+    
+    # Отчёт
+    report_type : Enum[FinancialReport,OperationalReport,KPIReport,AgedReport]
+    report_template : ReportTemplate(0..1)
+    
+    # Расписание
+    frequency : Enum[Daily,Weekly,Monthly,Quarterly,Yearly] = Monthly
+    run_day : Int(min=1, max=31, default=1) # День месяца/недели
+    run_time : Time(default="09:00")
+    
+    # Параметры отчёта
+    report_parameters : Json
+    
+    # Доставка
+    delivery_method : Enum[Email,Portal,API,File] = Email
+    recipients : Email[]
+    
+    # Формат
+    export_format : Enum[PDF,Excel,CSV] = PDF
+    
+    # Статус
+    is_active : Bool = true
+    last_run_date : DateTime
+    next_run_date : DateTime(required)
+    
+    # Результат последнего запуска
+    last_run_status : Enum[Success,Failed,Skipped]
+    last_run_error : Text(max=1000)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  # Действия модуля Reporting
+  action GenerateFinancialReport(company: Company, report_type: Enum[BalanceSheet,IncomeStatement,CashFlow], period_from: Date, period_to: Date, template: ReportTemplate) {
+    # Создание отчёта
+    report = create_financial_report(company, report_type, period_from, period_to)
+    
+    # Применение шаблона
+    if template {
+      apply_report_template(report, template)
+    } else {
+      apply_default_template(report, report_type)
+    }
+    
+    # Расчёт значений строк
+    for line in report.lines {
+      if line.calculation_type == AccountBalance {
+        line.current_amount = calculate_account_balance(line.account_filter, period_to)
+        
+        if report.show_comparatives {
+          comparative_date = calculate_comparative_date(period_to, report.comparative_period)
+          line.comparative_amount = calculate_account_balance(line.account_filter, comparative_date)
+        }
+      } else if line.calculation_type == Formula {
+        line.current_amount = evaluate_formula(line.formula, report)
+      }
+    }
+    
+    report.status = Completed
+    
+    emit Event.FinancialReportGenerated(report.id, report_type)
+  }
+
+  action GenerateAgedReport(company: Company, report_type: Enum[AgedReceivables,AgedPayables], as_of_date: Date) {
+    # Создание отчёта
+    report = create_aged_report(company, report_type, as_of_date)
+    
+    if report_type == AgedReceivables {
+      # Получение открытых счетов клиентам
+      open_invoices = get_open_customer_invoices(company, as_of_date)
+      
+      for invoice in open_invoices {
+        line = create_aged_report_line(report, invoice)
+        categorize_by_aging_periods(line, as_of_date)
+      }
+    } else {
+      # Получение открытых счетов поставщиков
+      open_invoices = get_open_vendor_invoices(company, as_of_date)
+      
+      for invoice in open_invoices {
+        line = create_aged_report_line(report, invoice)
+        categorize_by_aging_periods(line, as_of_date)
+      }
+    }
+    
+    # Расчёт итогов
+    calculate_aged_report_totals(report)
+    
+    report.status = Completed
+    
+    emit Event.AgedReportGenerated(report.id, report_type)
+  }
+
+  action CalculateKPIMetrics(company: Company, period_from: Date, period_to: Date) {
+    # Создание KPI отчёта
+    report = create_kpi_report(company, period_from, period_to)
+    
+    # Финансовые KPI
+    revenue_metric = create_kpi_metric(report, "Total Revenue", "REVENUE")
+    revenue_metric.current_value = calculate_total_revenue(company, period_from, period_to)
+    revenue_metric.previous_value = calculate_total_revenue(company, get_previous_period(period_from, period_to))
+    
+    gross_margin_metric = create_kpi_metric(report, "Gross Margin %", "GROSS_MARGIN")
+    gross_margin_metric.current_value = calculate_gross_margin_percentage(company, period_from, period_to)
+    
+    # Операционные KPI
+    burn_rate_metric = create_kpi_metric(report, "Monthly Burn Rate", "BURN_RATE")
+    burn_rate_metric.current_value = calculate_burn_rate(company, period_from, period_to)
+    
+    # Клиентские KPI
+    if has_crm_data(company) {
+      cac_metric = create_kpi_metric(report, "Customer Acquisition Cost", "CAC")
+      cac_metric.current_value = calculate_cac(company, period_from, period_to)
+      
+      ltv_metric = create_kpi_metric(report, "Customer Lifetime Value", "LTV")
+      ltv_metric.current_value = calculate_ltv(company, period_from, period_to)
+    }
+    
+    report.status = Published
+    
+    emit Event.KPIReportGenerated(report.id)
+  }
+
+  action ExportReport(report_id: Text, report_type: Enum[FinancialReport,OperationalReport,KPIReport], format: Enum[PDF,Excel,CSV,JSON]) {
+    # Создание записи экспорта
+    export = create_report_export(report_id, report_type, format)
+    export.status = InProgress
+    
+    # Получение данных отчёта
+    report_data = get_report_data(report_id, report_type)
+    
+    # Генерация файла
+    if format == PDF {
+      export_file = generate_pdf_report(report_data)
+    } else if format == Excel {
+      export_file = generate_excel_report(report_data)
+    } else if format == CSV {
+      export_file = generate_csv_report(report_data)
+    } else if format == JSON {
+      export_file = generate_json_report(report_data)
+    }
+    
+    export.export_file = export_file
+    export.file_size = get_file_size(export_file)
+    export.status = Completed
+    export.end_time = now()
+    
+    emit Event.ReportExported(export.id, format)
+  }
+
+  action ProcessScheduledReport(schedule: ReportSchedule) when schedule.is_active && schedule.next_run_date <= today() {
+    try {
+      # Генерация отчёта
+      if schedule.report_type == FinancialReport {
+        report = generate_scheduled_financial_report(schedule)
+      } else if schedule.report_type == KPIReport {
+        report = generate_scheduled_kpi_report(schedule)
+      }
+      
+      # Экспорт в нужном формате
+      export = ExportReport(report.id, schedule.report_type, schedule.export_format)
+      
+      # Доставка
+      if schedule.delivery_method == Email {
+        send_report_by_email(export.export_file, schedule.recipients)
+      } else if schedule.delivery_method == Portal {
+        publish_report_to_portal(export.export_file, schedule.company)
+      }
+      
+      # Обновление расписания
+      schedule.last_run_date = now()
+      schedule.next_run_date = calculate_next_run_date(schedule)
+      schedule.last_run_status = Success
+      
+      emit Event.ScheduledReportProcessed(schedule.id, Success)
+      
+    } catch error {
+      schedule.last_run_status = Failed
+      schedule.last_run_error = error.message
+      schedule.next_run_date = calculate_next_run_date(schedule) # Попытка в следующий раз
+      
+      emit Event.ScheduledReportFailed(schedule.id, error.message)
+    }
+  }
+
+  # UI Forms
+  form FinancialReportForm for FinancialReport layout=2col {
+    group "Основная информация" {
+      report_name, report_type
+      reporting_date, period_from, period_to
+    }
+    
+    group "Настройки" {
+      accounting_standard, reporting_currency
+      consolidation_scope, show_comparatives
+    }
+    
+    group "Статус" {
+      status, version, is_final
+      prepared_by, reviewed_by, approved_by
+    }
+  }
+
+  form KPIReportForm for KPIReport layout=1col {
+    group "Основная информация" {
+      report_name, kpi_category
+      period_from, period_to
+    }
+    
+    group "Метрики" {
+      metrics # Табличная часть
+    }
+  }
+
+  list FinancialReportList columns={report_name,report_type,reporting_date,status,prepared_by.name}
+       filters={report_type,status,accounting_standard,reporting_date}
+       sort=reporting_date desc
+       page=25
+
+  list KPIReportList columns={report_name,kpi_category,period_from,period_to,status}
+       filters={kpi_category,status,period_from}
+       sort=period_from desc
+       page=25
+
+  list ReportExportList columns={report_type,export_format,status,file_size,created_at}
+       filters={report_type,export_format,status}
+       sort=created_at desc
+       page=50
+} 

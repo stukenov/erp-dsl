@@ -1,0 +1,146 @@
+module ItemMasterCatalog {
+  doc = "Item Master & Catalog - управление номенклатурой и каталогами"
+
+  entity ItemVariant {
+    doc = "Варианты номенклатуры (цвет, размер)"
+    pk = id
+    
+    parent_item : Item(1)
+    
+    # Атрибуты варианта
+    color : Text(max=50)
+    size : Text(max=50)
+    style : Text(max=50)
+    
+    # Уникальный код варианта
+    variant_code : Code(max=50, unique, required)
+    
+    # Дополнительные характеристики
+    additional_weight : Decimal(10,3, default=0)
+    additional_cost : Money(default=0)
+    
+    is_active : Bool = true
+    created_at : DateTime(auto_create)
+  }
+
+  entity BillOfMaterials {
+    doc = "Спецификация для наборов и комплектов"
+    pk = id
+    
+    parent_item : Item(1) # Готовый набор
+    
+    bom_version : Text(max=20, default="1.0")
+    effective_date : Date(required, default=today())
+    
+    # Компоненты
+    components : BOMComponent*
+    
+    # Статус
+    is_active : Bool = true
+    is_approved : Bool = false
+    
+    created_at : DateTime(auto_create)
+    created_by : User(1)
+  }
+
+  entity BOMComponent {
+    doc = "Компонент спецификации"
+    pk = id
+    
+    bom : BillOfMaterials(1, backref=components, cascade)
+    component_item : Item(1)
+    
+    # Количество
+    quantity : Decimal(15,6, min=0, required)
+    quantity_uom : UnitOfMeasure(1)
+    
+    # Тип использования
+    usage_type : Enum[Required,Optional,Substitute] = Required
+    
+    # Процент потерь
+    scrap_percentage : Decimal(5,2, min=0, max=100, default=0)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity ItemSupplier {
+    doc = "Поставщики номенклатуры"
+    pk = id
+    
+    item : Item(1)
+    vendor : Vendor(1)
+    
+    # Условия поставки
+    vendor_item_code : Text(max=100)
+    lead_time_days : Int(min=0, default=0)
+    minimum_order_qty : Decimal(15,6, min=0, default=1)
+    
+    # Цены
+    unit_price : Money(min=0, required)
+    currency : Currency(1)
+    price_valid_from : Date(required)
+    price_valid_to : Date
+    
+    # Приоритет
+    is_preferred : Bool = false
+    supplier_rank : Int(min=1, default=1)
+    
+    is_active : Bool = true
+    created_at : DateTime(auto_create)
+  }
+
+  # Действия
+  action CreateItemVariant(parent_item: Item, variant_data: Json) {
+    variant = create_item_variant(parent_item, variant_data)
+    
+    # Наследование базовых свойств
+    variant.variant_code = parent_item.item_code + "-" + generate_variant_suffix(variant_data)
+    
+    emit Event.ItemVariantCreated(variant.id, parent_item.id)
+  }
+
+  action AssembleKit(bom: BillOfMaterials, quantity: Decimal, warehouse: Warehouse) {
+    # Проверка наличия компонентов
+    for component in bom.components {
+      required_qty = quantity * component.quantity
+      available_qty = get_available_quantity(component.component_item, warehouse)
+      
+      if available_qty < required_qty {
+        throw "Insufficient quantity of " + component.component_item.item_code
+      }
+    }
+    
+    # Списание компонентов
+    for component in bom.components {
+      PostInventoryTransaction(
+        component.component_item, 
+        warehouse, 
+        -(quantity * component.quantity), 
+        Issue, 
+        "KIT-" + bom.id
+      )
+    }
+    
+    # Оприходование готового набора
+    PostInventoryTransaction(bom.parent_item, warehouse, quantity, Receipt, "KIT-" + bom.id)
+    
+    emit Event.KitAssembled(bom.id, quantity, warehouse.id)
+  }
+
+  # UI Forms
+  form ItemVariantForm for ItemVariant layout=2col {
+    group "Основная информация" {
+      parent_item, variant_code
+      color, size, style
+    }
+    
+    group "Дополнительные характеристики" {
+      additional_weight, additional_cost
+    }
+  }
+
+  list ItemVariantList columns={variant_code,parent_item.item_name,color,size,is_active}
+       filters={parent_item,color,size,is_active}
+       sort=variant_code asc
+       page=25
+} 

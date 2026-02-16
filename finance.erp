@@ -1,0 +1,271 @@
+erp FinanceERP 1.0
+use pack Base.v1, Accounting.v2025, IFRS.v2024, KZ_GAAP.v2024, Currency.v1, Security.v1
+
+module FinanceHub {
+  doc = "Finance & Accounting Hub - финансовое ядро уровня mid-market/enterprise"
+  
+  # Подключение всех подмодулей
+  include "finance/gl.erp"
+  include "finance/ap.erp" 
+  include "finance/ar.erp"
+  include "finance/treasury.erp"
+  include "finance/einvoice.erp"
+  include "finance/reporting.erp"
+  include "finance/grc.erp"
+
+  # Базовая платформа учёта
+  entity Company {
+    doc = "Юридическое лицо в системе"
+    pk = id
+    
+    code : Code(max=10, unique, required)
+    name : Text(1..200, required, i18n)
+    legal_name : Text(1..300, required)
+    tax_id : TaxID(unique, required)
+    registration_number : Text(max=50)
+    
+    # Адреса
+    legal_address : Address(required)
+    postal_address : Address
+    
+    # Валюты
+    base_currency : Currency(required, default="KZT")
+    reporting_currencies : Currency[]
+    
+    # Настройки учёта
+    fiscal_year_start : Date(default="01-01")
+    accounting_standard : Enum[IFRS,US_GAAP,KZ_GAAP,RU_GAAP] = IFRS
+    
+    # Консолидация
+    parent_company : Company(0..1)
+    consolidation_method : Enum[FullConsolidation,Equity,None] = None
+    consolidation_percentage : Decimal(5,2, min=0, max=100)
+    
+    # Аудит
+    is_active : Bool = true
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity Currency {
+    doc = "Справочник валют"
+    pk = code
+    
+    code : Code(3, unique, required) # USD, EUR, KZT
+    name : Text(1..100, required, i18n)
+    symbol : Text(max=5)
+    decimal_places : Int(min=0, max=4, default=2)
+    
+    # Настройки
+    is_active : Bool = true
+    is_base_currency : Bool = false
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity ExchangeRate {
+    doc = "Курсы валют"
+    pk = id
+    
+    from_currency : Currency(1)
+    to_currency : Currency(1)
+    rate_date : Date(required)
+    rate : Decimal(15,6, required, min=0)
+    rate_type : Enum[Official,Market,Manual] = Official
+    
+    # Источник курса
+    source : Enum[NBK,ECB,Manual,API] = NBK
+    source_reference : Text(max=200)
+    
+    # Аудит
+    created_at : DateTime(auto_create)
+    created_by : User(1)
+    
+    # Уникальность по дате и паре валют
+    unique_constraint = [from_currency, to_currency, rate_date, rate_type]
+  }
+
+  entity FiscalPeriod {
+    doc = "Учётные периоды"
+    pk = id
+    
+    company : Company(1)
+    period_type : Enum[Month,Quarter,Year] = Month
+    year : Int(min=2020, max=2050, required)
+    period_number : Int(min=1, max=12, required) # 1-12 для месяцев, 1-4 для кварталов
+    
+    start_date : Date(required)
+    end_date : Date(required)
+    
+    # Статусы закрытия
+    status : Enum[Open,SoftClosed,HardClosed] = Open
+    soft_close_date : DateTime
+    hard_close_date : DateTime
+    
+    # Настройки
+    is_adjusting_period : Bool = false # 13-й период для корректировок
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity LedgerType {
+    doc = "Типы регистров учёта"
+    pk = id
+    
+    code : Code(max=10, unique, required)
+    name : Text(1..100, required, i18n)
+    description : Text(max=500, i18n)
+    
+    # Настройки
+    is_primary : Bool = false # Основной регистр
+    accounting_standard : Enum[IFRS,US_GAAP,KZ_GAAP,RU_GAAP]
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity Segment {
+    doc = "Сегменты учёта (Entity, Cost Center, Project)"
+    pk = id
+    
+    segment_type : Enum[Entity,CostCenter,Project,Product,Region,Custom]
+    code : Code(max=20, unique, required)
+    name : Text(1..200, required, i18n)
+    description : Text(max=500, i18n)
+    
+    # Иерархия
+    parent_segment : Segment(0..1)
+    level : Int(min=1, max=10, default=1)
+    path : Text(max=500) # Полный путь в иерархии
+    
+    # Привязки
+    company : Company(1)
+    responsible_user : User(0..1)
+    
+    # Настройки
+    is_active : Bool = true
+    is_leaf : Bool = true # Конечный узел
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Движок двойной записи
+  entity JournalEntry {
+    doc = "Журнальная запись - основа движка двойной записи"
+    pk = id
+    
+    company : Company(1)
+    ledger_type : LedgerType(1)
+    
+    # Идентификация
+    journal_number : Code(auto_seq="JE-{YYYY}-{######}")
+    reference : Text(max=100)
+    description : Text(1..500, required)
+    
+    # Даты
+    entry_date : Date(required)
+    posting_date : Date(required)
+    period : FiscalPeriod(1)
+    
+    # Валюта
+    currency : Currency(1)
+    exchange_rate : Decimal(15,6, default=1.0)
+    
+    # Статус
+    status : Enum[Draft,Posted,Reversed] = Draft
+    posted_at : DateTime
+    posted_by : User(0..1)
+    
+    # Реверс
+    reversed_entry : JournalEntry(0..1)
+    reversal_reason : Text(max=500)
+    
+    # Источник
+    source_type : Enum[Manual,AP,AR,GL,Payroll,Inventory,System]
+    source_id : Text(max=100) # ID источника
+    
+    # Приложения
+    attachments : Attachment[]
+    
+    # Строки проводки
+    lines : JournalEntryLine*
+    
+    # Аудит и версионирование
+    version : Int(default=1)
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity JournalEntryLine {
+    doc = "Строка журнальной записи"
+    pk = id
+    
+    journal_entry : JournalEntry(1, backref=lines, cascade)
+    line_number : Int(min=1, required)
+    
+    # Счёт
+    account : Account(1)
+    segments : Segment[] # Аналитические измерения
+    
+    # Суммы
+    debit_amount : Money(min=0, default=0)
+    credit_amount : Money(min=0, default=0)
+    
+    # Валютные суммы (если отличается от базовой валюты)
+    currency : Currency(0..1)
+    currency_debit : Money(min=0, default=0)
+    currency_credit : Money(min=0, default=0)
+    exchange_rate : Decimal(15,6, default=1.0)
+    
+    # Описание
+    description : Text(max=500)
+    reference : Text(max=100)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Базовые действия
+  action PostJournalEntry(entry: JournalEntry) when entry.status == Draft {
+    # Валидация баланса
+    validate_balance(entry)
+    
+    # Проверка периода
+    if entry.period.status == HardClosed {
+      throw "Cannot post to hard-closed period"
+    }
+    
+    # Обновление статуса
+    entry.status = Posted
+    entry.posted_at = now()
+    entry.posted_by = current_user()
+    
+    # Событие для других модулей
+    emit Event.JournalEntryPosted(entry.id, entry.company.id)
+  }
+
+  action ReverseJournalEntry(entry: JournalEntry, reason: Text) when entry.status == Posted {
+    # Создание реверсивной проводки
+    reverse_entry = create_reverse_entry(entry, reason)
+    
+    # Связывание записей
+    entry.reversed_entry = reverse_entry
+    reverse_entry.reversed_entry = entry
+    
+    emit Event.JournalEntryReversed(entry.id, reverse_entry.id)
+  }
+
+  # Workflow для закрытия периода
+  workflow PeriodClose for FiscalPeriod initial=Open {
+    Open -> SoftClosed on action SoftClosePeriod() if all_entries_balanced()
+    SoftClosed -> HardClosed on action HardClosePeriod() if period_close_checklist_complete()
+    HardClosed -> Open on action ReopenPeriod() if has_role("CFO")
+  }
+} 

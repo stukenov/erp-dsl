@@ -1,0 +1,551 @@
+erp InventoryERP 1.0
+use pack Base.v1, Inventory.v2025, Warehouse.v1, GS1.v1, Logistics.v1, HACCP.v1
+
+module InventoryWarehouse {
+  doc = "Inventory & Warehouse - цифровой блокчейн складских запасов с прозрачным движением"
+  
+  # Подключение всех подмодулей
+  include "inventory/item_master/item_master.erp"
+  include "inventory/warehouse/warehouse.erp"
+  include "inventory/inbound/inbound.erp"
+  include "inventory/replenishment/replenishment.erp"
+  include "inventory/outbound/outbound.erp"
+  include "inventory/counting/counting.erp"
+  include "inventory/lot_tracking/lot_tracking.erp"
+  include "inventory/returns/returns.erp"
+  include "inventory/reporting/inventory_reporting.erp"
+  include "inventory/governance/inventory_governance.erp"
+
+  # Базовая платформа учёта запасов
+  entity InventoryLedger {
+    doc = "Реестр движения запасов с event sourcing"
+    pk = id
+    
+    # Основные данные
+    transaction_id : Code(unique, required, auto_seq="INV-{YYYY}-{##########}")
+    transaction_type : Enum[Receipt,Issue,Transfer,Adjustment,Count,Return,Scrap,Assembly,Disassembly]
+    
+    # Временные метки
+    transaction_timestamp : DateTime(auto_create)
+    transaction_date : Date(calc=transaction_timestamp.date)
+    posting_date : Date(required, default=today())
+    
+    # SKU и количества
+    item : Item(1)
+    warehouse : Warehouse(1)
+    location : Location(0..1)
+    lot : LotNumber(0..1)
+    serial_number : SerialNumber(0..1)
+    
+    # Количества
+    quantity : Decimal(15,6, required)
+    quantity_uom : UnitOfMeasure(1)
+    
+    # Стоимость
+    unit_cost : Money(min=0)
+    total_cost : Money(calc=quantity * unit_cost)
+    cost_method : Enum[FIFO,LIFO,AverageCost,StandardCost] = FIFO
+    currency : Currency(1, default="KZT")
+    
+    # Источник движения
+    source_document_type : Enum[PurchaseOrder,SalesOrder,TransferOrder,AdjustmentOrder,CountOrder,ProductionOrder]
+    source_document_id : Text(max=100)
+    source_line_id : Text(max=100)
+    
+    # Направление
+    movement_type : Enum[In,Out,Transfer] = In
+    
+    # Локации (для Transfer)
+    from_warehouse : Warehouse(0..1)
+    from_location : Location(0..1)
+    to_warehouse : Warehouse(0..1)
+    to_location : Location(0..1)
+    
+    # Пользователь и система
+    user : User(1)
+    system_generated : Bool = false
+    
+    # Причина
+    reason_code : Text(max=50)
+    reason_description : Text(max=500)
+    
+    # Статус
+    status : Enum[Draft,Posted,Reversed] = Posted
+    reversed_by : InventoryLedger(0..1)
+    
+    # Хеш для целостности (блокчейн)
+    transaction_hash : Text(max=256, required)
+    previous_hash : Text(max=256) # Для цепочки целостности
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity InventoryBalance {
+    doc = "Текущие остатки по складам"
+    pk = id
+    
+    # Ключи
+    item : Item(1)
+    warehouse : Warehouse(1)
+    location : Location(0..1)
+    lot : LotNumber(0..1)
+    
+    # Количества
+    on_hand_quantity : Decimal(15,6, default=0)
+    allocated_quantity : Decimal(15,6, default=0) # Зарезервировано
+    available_quantity : Decimal(15,6, calc=on_hand_quantity - allocated_quantity)
+    
+    # Стоимостная оценка
+    average_cost : Money(min=0, default=0)
+    total_value : Money(calc=on_hand_quantity * average_cost)
+    
+    # Даты
+    last_movement_date : Date
+    last_count_date : Date
+    
+    # ABC классификация
+    abc_class : Enum[A,B,C,N] = N # N = Not classified
+    velocity_class : Enum[Fast,Medium,Slow,Dead] = Medium
+    
+    # Статус
+    is_blocked : Bool = false
+    block_reason : Text(max=200)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity Item {
+    doc = "Номенклатура (SKU)"
+    pk = id
+    
+    # Основные данные
+    item_code : Code(max=50, unique, required)
+    item_name : Text(1..200, required, i18n)
+    description : Text(max=2000, i18n)
+    
+    # Классификация
+    item_type : Enum[Finished,SemiFinished,RawMaterial,Packaging,Service,Kit,Virtual] = Finished
+    item_category : ItemCategory(1)
+    
+    # Единицы измерения
+    base_uom : UnitOfMeasure(1)
+    purchase_uom : UnitOfMeasure(1)
+    sales_uom : UnitOfMeasure(1)
+    
+    # Размеры и вес
+    length : Decimal(10,3, min=0)
+    width : Decimal(10,3, min=0)
+    height : Decimal(10,3, min=0)
+    volume : Decimal(12,6, calc=length * width * height)
+    weight : Decimal(10,3, min=0)
+    
+    # Штрих-коды
+    primary_barcode : Barcode(0..1)
+    barcodes : Barcode*
+    
+    # Стоимость
+    standard_cost : Money(min=0, default=0)
+    average_cost : Money(min=0, default=0)
+    last_purchase_cost : Money(min=0, default=0)
+    
+    # Планирование
+    lead_time_days : Int(min=0, default=0)
+    safety_stock : Decimal(15,6, min=0, default=0)
+    reorder_point : Decimal(15,6, min=0, default=0)
+    max_stock : Decimal(15,6, min=0, default=0)
+    
+    # Контроль партий
+    lot_control : Bool = false
+    serial_control : Bool = false
+    expiry_control : Bool = false
+    shelf_life_days : Int(min=0)
+    
+    # Хранение
+    storage_temperature_min : Decimal(5,2) # Цельсий
+    storage_temperature_max : Decimal(5,2)
+    hazmat_class : Text(max=10) # ADR класс
+    
+    # Статус
+    is_active : Bool = true
+    is_purchasable : Bool = true
+    is_sellable : Bool = true
+    is_manufacturable : Bool = false
+    
+    # Поставщик по умолчанию
+    preferred_vendor : Vendor(0..1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity ItemCategory {
+    doc = "Категории номенклатуры"
+    pk = id
+    
+    # Основные данные
+    category_code : Code(max=20, unique, required)
+    category_name : Text(1..200, required, i18n)
+    description : Text(max=1000, i18n)
+    
+    # Иерархия
+    parent_category : ItemCategory(0..1)
+    level : Int(min=1, max=5, default=1)
+    path : Text(max=500) # Полный путь в иерархии
+    
+    # Настройки по умолчанию
+    default_uom : UnitOfMeasure(0..1)
+    default_lot_control : Bool = false
+    default_serial_control : Bool = false
+    
+    # GL счета
+    inventory_account : Account(0..1)
+    cogs_account : Account(0..1)
+    
+    # Статус
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity Barcode {
+    doc = "Штрих-коды номенклатуры"
+    pk = id
+    
+    item : Item(1, backref=barcodes, cascade)
+    
+    # Данные штрих-кода
+    barcode_value : Code(max=50, unique, required)
+    barcode_type : Enum[EAN13,EAN8,UPC,Code128,GS1-128,QR,DataMatrix] = EAN13
+    
+    # Количество в упаковке
+    pack_quantity : Decimal(15,6, min=0, default=1)
+    pack_uom : UnitOfMeasure(1)
+    
+    # Тип упаковки
+    pack_type : Enum[Each,InnerPack,Case,Pallet,Container] = Each
+    
+    # Статус
+    is_primary : Bool = false
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity Warehouse {
+    doc = "Склад"
+    pk = id
+    
+    # Основные данные
+    warehouse_code : Code(max=20, unique, required)
+    warehouse_name : Text(1..200, required, i18n)
+    description : Text(max=1000)
+    
+    # Тип склада
+    warehouse_type : Enum[Main,Transit,Consignment,Quarantine,Virtual,CrossDock] = Main
+    
+    # Адрес
+    address : Address(required)
+    
+    # Настройки
+    is_active : Bool = true
+    allow_negative_stock : Bool = false
+    require_lot_selection : Bool = false
+    
+    # Зоны и локации
+    zones : WarehouseZone*
+    locations : Location*
+    
+    # Ответственный
+    warehouse_manager : User(1)
+    
+    # Часы работы
+    operating_hours_start : Time(default="08:00")
+    operating_hours_end : Time(default="18:00")
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity WarehouseZone {
+    doc = "Зона склада"
+    pk = id
+    
+    warehouse : Warehouse(1, backref=zones, cascade)
+    
+    # Основные данные
+    zone_code : Code(max=20, required)
+    zone_name : Text(1..200, required)
+    
+    # Тип зоны
+    zone_type : Enum[Receiving,Storage,Picking,Packing,Shipping,Quarantine,Returns] = Storage
+    
+    # Характеристики
+    temperature_controlled : Bool = false
+    temperature_min : Decimal(5,2)
+    temperature_max : Decimal(5,2)
+    hazmat_approved : Bool = false
+    
+    # Локации в зоне
+    locations : Location*
+    
+    # Статус
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity Location {
+    doc = "Ячейка/локация на складе"
+    pk = id
+    
+    warehouse : Warehouse(1, backref=locations, cascade)
+    zone : WarehouseZone(0..1, backref=locations)
+    
+    # Основные данные
+    location_code : Code(max=50, unique, required)
+    location_name : Text(1..200, required)
+    
+    # Адресация
+    aisle : Text(max=10)
+    rack : Text(max=10)
+    shelf : Text(max=10)
+    bin : Text(max=10)
+    
+    # Тип локации
+    location_type : Enum[Bulk,Pick,Reserve,Staging,Dock,Floor] = Bulk
+    
+    # Ограничения
+    max_weight_kg : Decimal(10,3, min=0)
+    max_volume_m3 : Decimal(10,6, min=0)
+    max_pallets : Int(min=0, default=1)
+    
+    # Характеристики
+    is_pickable : Bool = true
+    is_countable : Bool = true
+    
+    # ABC зона
+    abc_zone : Enum[A,B,C] = B
+    
+    # Статус
+    is_active : Bool = true
+    is_blocked : Bool = false
+    block_reason : Text(max=200)
+    
+    # Текущий остаток (денормализация для производительности)
+    current_items : InventoryBalance*
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Базовые действия платформы
+  action PostInventoryTransaction(item: Item, warehouse: Warehouse, quantity: Decimal, transaction_type: Enum[Receipt,Issue,Transfer], source_doc: Text) {
+    # Создание транзакции в Inventory Ledger
+    transaction = create_inventory_transaction(item, warehouse, quantity, transaction_type, source_doc)
+    transaction.user = current_user()
+    
+    # Расчёт себестоимости
+    if transaction_type == Receipt {
+      transaction.unit_cost = calculate_receipt_cost(item, quantity)
+    } else {
+      transaction.unit_cost = get_current_average_cost(item, warehouse)
+    }
+    
+    # Расчёт хеша для целостности (блокчейн)
+    transaction_content = serialize_transaction_for_hash(transaction)
+    transaction.transaction_hash = calculate_sha256(transaction_content)
+    
+    # Хеш предыдущей транзакции для цепочки
+    previous_transaction = get_last_inventory_transaction(item, warehouse)
+    if previous_transaction {
+      transaction.previous_hash = previous_transaction.transaction_hash
+    }
+    
+    # Обновление остатков
+    update_inventory_balance(item, warehouse, quantity, transaction_type)
+    
+    # Отправка в Kafka для real-time обработки
+    emit Event.StockMove(transaction.id, item.id, warehouse.id, quantity, transaction_type)
+  }
+
+  action UpdateInventoryBalance(item: Item, warehouse: Warehouse, quantity_change: Decimal, movement_type: Enum[In,Out]) {
+    # Получение или создание записи остатков
+    balance = get_or_create_inventory_balance(item, warehouse)
+    
+    if movement_type == In {
+      balance.on_hand_quantity += quantity_change
+    } else {
+      balance.on_hand_quantity -= quantity_change
+      
+      # Проверка отрицательных остатков
+      if balance.on_hand_quantity < 0 && !warehouse.allow_negative_stock {
+        throw "Negative stock not allowed for item " + item.item_code + " in warehouse " + warehouse.warehouse_code
+      }
+    }
+    
+    # Пересчёт средней стоимости (для поступлений)
+    if movement_type == In {
+      recalculate_average_cost(balance, quantity_change, get_last_unit_cost(item))
+    }
+    
+    balance.last_movement_date = today()
+    balance.updated_at = now()
+    
+    # Проверка уровней запасов
+    check_reorder_levels(item, warehouse, balance)
+    
+    emit Event.BalanceUpdated(item.id, warehouse.id, balance.on_hand_quantity)
+  }
+
+  action AllocateInventory(item: Item, warehouse: Warehouse, quantity: Decimal, source_document: Text) {
+    balance = get_inventory_balance(item, warehouse)
+    
+    if balance.available_quantity < quantity {
+      throw "Insufficient inventory to allocate " + quantity + " of " + item.item_code
+    }
+    
+    balance.allocated_quantity += quantity
+    
+    # Создание записи аллокации
+    create_inventory_allocation(item, warehouse, quantity, source_document)
+    
+    emit Event.InventoryAllocated(item.id, warehouse.id, quantity, source_document)
+  }
+
+  action RecalculateABC(warehouse: Warehouse, period_months: Int) {
+    # Получение данных о движении за период
+    items_movement = get_items_movement_data(warehouse, period_months)
+    
+    # Расчёт ABC классификации по стоимости оборота
+    abc_analysis = calculate_abc_analysis(items_movement)
+    
+    for item_data in abc_analysis {
+      balance = get_inventory_balance(item_data.item, warehouse)
+      balance.abc_class = item_data.abc_class
+      balance.velocity_class = item_data.velocity_class
+    }
+    
+    emit Event.ABCRecalculated(warehouse.id, abc_analysis.count())
+  }
+
+  action CheckReorderLevels(item: Item, warehouse: Warehouse) {
+    balance = get_inventory_balance(item, warehouse)
+    
+    if balance.available_quantity <= item.reorder_point {
+      # Создание предложения на пополнение
+      create_replenishment_proposal(item, warehouse, calculate_order_quantity(item, balance))
+      
+      emit Event.ReorderPointReached(item.id, warehouse.id, balance.available_quantity, item.reorder_point)
+    }
+  }
+
+  # Workflow для движения запасов
+  workflow InventoryMovement for InventoryLedger initial=Draft {
+    Draft -> Posted on action PostTransaction() if validate_transaction()
+    Posted -> Reversed on action ReverseTransaction() if allow_reversal()
+  }
+
+  # UI Forms для базовых сущностей
+  form ItemForm for Item layout=2col {
+    group "Основная информация" {
+      item_code, item_name, description
+      item_type, item_category
+    }
+    
+    group "Единицы измерения" {
+      base_uom, purchase_uom, sales_uom
+    }
+    
+    group "Размеры и вес" {
+      length, width, height, volume, weight
+    }
+    
+    group "Стоимость" {
+      standard_cost, average_cost, last_purchase_cost
+    }
+    
+    group "Планирование" {
+      lead_time_days, safety_stock, reorder_point, max_stock
+    }
+    
+    group "Контроль партий" {
+      lot_control, serial_control, expiry_control, shelf_life_days
+    }
+    
+    group "Хранение" {
+      storage_temperature_min, storage_temperature_max, hazmat_class
+    }
+    
+    group "Статус" {
+      is_active, is_purchasable, is_sellable, is_manufacturable
+    }
+    
+    group "Штрих-коды" {
+      primary_barcode, barcodes # Табличная часть
+    }
+  }
+
+  form WarehouseForm for Warehouse layout=2col {
+    group "Основная информация" {
+      warehouse_code, warehouse_name, description
+      warehouse_type, address
+    }
+    
+    group "Настройки" {
+      is_active, allow_negative_stock, require_lot_selection
+      warehouse_manager
+    }
+    
+    group "Часы работы" {
+      operating_hours_start, operating_hours_end
+    }
+    
+    group "Зоны" {
+      zones # Табличная часть
+    }
+  }
+
+  form LocationForm for Location layout=2col {
+    group "Основная информация" {
+      location_code, location_name
+      warehouse, zone
+    }
+    
+    group "Адресация" {
+      aisle, rack, shelf, bin
+    }
+    
+    group "Ограничения" {
+      max_weight_kg, max_volume_m3, max_pallets
+      location_type, abc_zone
+    }
+    
+    group "Статус" {
+      is_active, is_blocked, block_reason
+      is_pickable, is_countable
+    }
+  }
+
+  list ItemList columns={item_code,item_name,item_category.category_name,base_uom.uom_code,is_active}
+       filters={item_type,item_category,is_active,created_by}
+       sort=item_code asc
+       page=25
+
+  list WarehouseList columns={warehouse_code,warehouse_name,warehouse_type,warehouse_manager.name,is_active}
+       filters={warehouse_type,is_active,warehouse_manager}
+       sort=warehouse_code asc
+       page=25
+
+  list InventoryBalanceList columns={item.item_code,warehouse.warehouse_code,on_hand_quantity,available_quantity,abc_class}
+       filters={item,warehouse,abc_class}
+       sort=item.item_code asc
+       page=50
+
+  list InventoryLedgerList columns={transaction_type,item.item_code,warehouse.warehouse_code,quantity,transaction_date}
+       filters={transaction_type,item,warehouse,transaction_date}
+       sort=transaction_timestamp desc
+       page=100
+} 

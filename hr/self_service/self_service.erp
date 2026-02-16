@@ -1,0 +1,1025 @@
+module EmployeeSelfService {
+  doc = "Employee Self-Service Portal - портал самообслуживания сотрудников"
+
+  # 1. Profile & Docs
+  entity EmployeeSelfServiceProfile {
+    doc = "Профиль сотрудника в портале самообслуживания"
+    pk = id
+    
+    employee : Employee(1)
+    
+    # Настройки профиля
+    profile_photo : Attachment(0..1)
+    preferred_name : Text(max=100)
+    bio : Text(max=1000) # Краткая биография
+    
+    # Контактные предпочтения
+    preferred_contact_method : Enum[Email,SMS,WhatsApp,Telegram,Phone] = Email
+    notification_preferences : Json # Настройки уведомлений
+    
+    # Языковые настройки
+    interface_language : Code(2, default="en")
+    communication_language : Code(2, default="en")
+    
+    # Настройки приватности
+    profile_visibility : Enum[Public,Team,Department,Private] = Department
+    show_contact_info : Bool = false
+    show_birthday : Bool = false
+    
+    # Последняя активность
+    last_login_at : DateTime
+    login_count : Int(min=0, default=0)
+    
+    # Статус профиля
+    is_profile_complete : Bool = false
+    completion_percentage : Int(min=0, max=100, default=0)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity DocumentRequest {
+    doc = "Запросы документов сотрудниками"
+    pk = id
+    
+    # Основная информация
+    request_number : Code(auto_seq="DR-{YYYY}-{#####}", unique)
+    employee : Employee(1)
+    
+    # Тип документа
+    document_type : Enum[EmploymentCertificate,SalaryStatement,TaxCertificate,VacationBalance,WorkExperience,Reference,Other] = EmploymentCertificate
+    document_subtype : Text(max=100) # Уточнение типа
+    
+    # Назначение документа
+    purpose : Text(1..500, required) # Для чего нужен документ
+    recipient : Text(max=200) # Кому предназначен
+    
+    # Параметры документа
+    language : Code(2, default="en")
+    include_salary : Bool = false
+    date_from : Date # Период с
+    date_to : Date # Период по
+    
+    # Статус запроса
+    request_status : Enum[Draft,Submitted,InProgress,Ready,Delivered,Cancelled] = Draft
+    
+    # Срочность
+    urgency : Enum[Low,Normal,High,Urgent] = Normal
+    required_date : Date # Когда нужен документ
+    
+    # Обработка
+    assigned_to : User(0..1) # HR сотрудник
+    processing_notes : Text(max=1000)
+    
+    # Результат
+    generated_document : Attachment(0..1)
+    delivery_method : Enum[SelfService,Email,Print,Courier] = SelfService
+    
+    # Даты
+    submitted_date : Date
+    completed_date : Date
+    delivered_date : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity EmployeeDocument {
+    doc = "Документы сотрудника в портале"
+    pk = id
+    
+    employee : Employee(1)
+    
+    # Основная информация
+    document_name : Text(1..200, required)
+    document_type : Enum[Contract,Payslip,Certificate,Policy,Handbook,Form,Other] = Other
+    document_category : Enum[Personal,Payroll,Benefits,Training,Compliance,General] = Personal
+    
+    # Файл
+    document_file : Attachment(1)
+    file_size_bytes : Int(min=0)
+    file_type : Text(max=50) # MIME type
+    
+    # Метаданные
+    description : Text(max=1000)
+    keywords : Text[] # Теги для поиска
+    
+    # Доступ и безопасность
+    is_confidential : Bool = false
+    password_protected : Bool = false
+    expires_at : DateTime # Срок действия документа
+    
+    # Версионирование
+    version : Text(max=20, default="1.0")
+    previous_version : EmployeeDocument(0..1)
+    
+    # Статистика
+    download_count : Int(min=0, default=0)
+    last_accessed_at : DateTime
+    
+    # Статус
+    is_active : Bool = true
+    is_archived : Bool = false
+    
+    # Загрузка
+    uploaded_by : User(1)
+    upload_source : Enum[HR,Employee,System,API] = HR
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # 2. Leave / Overtime Request
+  entity OvertimeRequest {
+    doc = "Заявки на сверхурочную работу"
+    pk = id
+    
+    # Основная информация
+    request_number : Code(auto_seq="OT-{YYYY}-{#####}", unique)
+    employee : Employee(1)
+    
+    # Период сверхурочной работы
+    overtime_date : Date(required)
+    start_time : Time(required)
+    end_time : Time(required)
+    total_hours : Decimal(4,2, calc=hours_between(start_time, end_time))
+    
+    # Обоснование
+    reason : Text(1..1000, required)
+    project_code : Text(max=50) # Код проекта
+    task_description : Text(max=500)
+    
+    # Тип сверхурочной работы
+    overtime_type : Enum[Weekday,Weekend,Holiday,Night] = Weekday
+    is_planned : Bool = true # Запланированная или экстренная
+    
+    # Статус заявки
+    request_status : Enum[Draft,Submitted,PendingApproval,Approved,Rejected,Cancelled,Completed] = Draft
+    
+    # Workflow утверждения
+    approval_workflow : OvertimeApprovalWorkflow(0..1)
+    
+    # Компенсация
+    compensation_type : Enum[Payment,TimeOff,Both] = Payment
+    overtime_rate : Decimal(3,2, min=1, max=5, default=1.5) # Коэффициент доплаты
+    
+    # Фактическое выполнение
+    actual_start_time : Time
+    actual_end_time : Time
+    actual_hours : Decimal(4,2)
+    completion_notes : Text(max=1000)
+    
+    # Даты
+    submitted_date : Date
+    approved_date : Date
+    completed_date : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity OvertimeApprovalWorkflow {
+    doc = "Workflow утверждения сверхурочных"
+    pk = id
+    
+    overtime_request : OvertimeRequest(1, backref=approval_workflow, cascade)
+    
+    # Этапы утверждения
+    approval_steps : OvertimeApprovalStep[]
+    current_step : Int(min=1, default=1)
+    
+    # Общий статус
+    workflow_status : Enum[InProgress,Approved,Rejected,Cancelled] = InProgress
+    
+    # Временные рамки
+    started_date : Date(required, default=today())
+    completed_date : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity OvertimeApprovalStep {
+    doc = "Этапы утверждения сверхурочных"
+    pk = id
+    
+    approval_workflow : OvertimeApprovalWorkflow(1, backref=approval_steps, cascade)
+    
+    # Порядок утверждения
+    step_number : Int(min=1, required)
+    approver : User(1)
+    approver_role : Enum[DirectManager,ProjectManager,DepartmentHead,HR] = DirectManager
+    
+    # Статус этапа
+    step_status : Enum[Pending,Approved,Rejected,Skipped] = Pending
+    
+    # Результат
+    decision_date : Date
+    decision_notes : Text(max=1000)
+    
+    # Сроки
+    due_date : Date(calc=approval_workflow.started_date + 2.days)
+    is_overdue : Bool(calc=due_date < today() && step_status == Pending)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity ExpenseReport {
+    doc = "Отчеты о расходах сотрудников"
+    pk = id
+    
+    # Основная информация
+    report_number : Code(auto_seq="ER-{YYYY}-{#####}", unique)
+    employee : Employee(1)
+    
+    # Основные данные
+    report_title : Text(1..200, required)
+    business_purpose : Text(1..1000, required)
+    
+    # Период отчета
+    expense_period_start : Date(required)
+    expense_period_end : Date(required)
+    
+    # Статус отчета
+    report_status : Enum[Draft,Submitted,PendingApproval,Approved,Rejected,Paid,Cancelled] = Draft
+    
+    # Строки расходов
+    expense_lines : ExpenseLine[]
+    
+    # Итоговые суммы
+    total_amount : Money(calc=sum(expense_lines.amount))
+    approved_amount : Money(min=0, default=0)
+    currency : Currency(1)
+    
+    # Возмещение
+    reimbursement_method : Enum[Salary,BankTransfer,Cash,Card] = Salary
+    reimbursement_account : EmployeeBankAccount(0..1)
+    
+    # Workflow утверждения
+    approval_workflow : ExpenseApprovalWorkflow(0..1)
+    
+    # Даты
+    submitted_date : Date
+    approved_date : Date
+    paid_date : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity ExpenseLine {
+    doc = "Строки расходов в отчете"
+    pk = id
+    
+    expense_report : ExpenseReport(1, backref=expense_lines, cascade)
+    
+    # Основная информация
+    expense_date : Date(required)
+    expense_category : ExpenseCategory(1)
+    
+    # Описание
+    description : Text(1..500, required)
+    vendor : Text(max=200) # Поставщик/продавец
+    
+    # Суммы
+    amount : Money(required, min=0)
+    currency : Currency(1)
+    exchange_rate : Decimal(10,6, default=1.0)
+    
+    # Документы
+    receipt : Attachment(0..1)
+    receipt_number : Text(max=100)
+    
+    # Налоги
+    tax_amount : Money(min=0, default=0)
+    is_tax_deductible : Bool = true
+    
+    # Проект/центр затрат
+    project_code : Text(max=50)
+    cost_center : Text(max=50)
+    
+    # Статус строки
+    line_status : Enum[Draft,Submitted,Approved,Rejected] = Draft
+    rejection_reason : Text(max=500)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity ExpenseCategory {
+    doc = "Категории расходов"
+    pk = id
+    
+    category_code : Code(max=20, unique, required)
+    category_name : Text(1..200, required, i18n)
+    description : Text(max=1000, i18n)
+    
+    # Иерархия
+    parent_category : ExpenseCategory(0..1)
+    
+    # Лимиты
+    daily_limit : Money(min=0, default=0)
+    monthly_limit : Money(min=0, default=0)
+    requires_receipt : Bool = true
+    receipt_threshold : Money(min=0, default=0) # Сумма, выше которой нужен чек
+    
+    # Утверждение
+    requires_approval : Bool = true
+    approval_threshold : Money(min=0, default=0)
+    
+    # GL интеграция
+    default_gl_account : Text(max=20)
+    
+    # Применимость
+    applicable_departments : Department[]
+    applicable_grades : Grade[]
+    
+    # Статус
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity ExpenseApprovalWorkflow {
+    doc = "Workflow утверждения расходов"
+    pk = id
+    
+    expense_report : ExpenseReport(1, backref=approval_workflow, cascade)
+    
+    # Этапы утверждения
+    approval_steps : ExpenseApprovalStep[]
+    current_step : Int(min=1, default=1)
+    
+    # Общий статус
+    workflow_status : Enum[InProgress,Approved,Rejected,Cancelled] = InProgress
+    
+    # Временные рамки
+    started_date : Date(required, default=today())
+    completed_date : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity ExpenseApprovalStep {
+    doc = "Этапы утверждения расходов"
+    pk = id
+    
+    approval_workflow : ExpenseApprovalWorkflow(1, backref=approval_steps, cascade)
+    
+    # Порядок утверждения
+    step_number : Int(min=1, required)
+    approver : User(1)
+    approver_role : Enum[DirectManager,DepartmentHead,Finance,CFO] = DirectManager
+    
+    # Статус этапа
+    step_status : Enum[Pending,Approved,Rejected,Skipped] = Pending
+    
+    # Результат
+    decision_date : Date
+    decision_notes : Text(max=1000)
+    approved_amount : Money(min=0, default=0) # Может отличаться от запрошенной
+    
+    # Сроки
+    due_date : Date(calc=approval_workflow.started_date + 5.days)
+    is_overdue : Bool(calc=due_date < today() && step_status == Pending)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # 3. Benefits Catalog
+  entity BenefitPlan {
+    doc = "Планы льгот и бенефитов"
+    pk = id
+    
+    # Основная информация
+    plan_code : Code(max=20, unique, required)
+    plan_name : Text(1..200, required, i18n)
+    description : Text(max=2000, i18n)
+    
+    # Тип льготы
+    benefit_type : BenefitType(1)
+    
+    # Провайдер
+    provider_name : Text(max=200)
+    provider_contact : Text(max=500)
+    provider_website : URL
+    
+    # Стоимость
+    employee_cost : Money(min=0, default=0) # Стоимость для сотрудника
+    employer_cost : Money(min=0, default=0) # Стоимость для работодателя
+    total_cost : Money(calc=employee_cost + employer_cost)
+    currency : Currency(1)
+    
+    # Покрытие
+    coverage_details : Text(max=2000)
+    coverage_limits : Text(max=1000)
+    exclusions : Text(max=1000)
+    
+    # Правила участия
+    eligibility_criteria : Text(max=1000)
+    waiting_period_days : Int(min=0, default=0)
+    min_service_months : Int(min=0, default=0)
+    
+    # Зависимые лица
+    covers_spouse : Bool = false
+    covers_children : Bool = false
+    max_dependents : Int(min=0, default=0)
+    
+    # Периоды
+    enrollment_start_date : Date
+    enrollment_end_date : Date
+    plan_year_start : Date
+    plan_year_end : Date
+    
+    # Статус
+    is_active : Bool = true
+    is_mandatory : Bool = false
+    
+    # Применимость
+    applicable_countries : Code[]
+    applicable_departments : Department[]
+    applicable_grades : Grade[]
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity BenefitEnrollment {
+    doc = "Регистрация сотрудников в планах льгот"
+    pk = id
+    
+    # Основная информация
+    enrollment_number : Code(auto_seq="BE-{YYYY}-{#####}", unique)
+    employee : Employee(1)
+    benefit_plan : BenefitPlan(1)
+    
+    # Период регистрации
+    enrollment_date : Date(required)
+    effective_date : Date(required)
+    end_date : Date
+    
+    # Статус регистрации
+    enrollment_status : Enum[Active,Pending,Cancelled,Terminated,Suspended] = Pending
+    
+    # Выбранные опции
+    coverage_level : Enum[Employee,EmployeeSpouse,EmployeeChildren,Family] = Employee
+    selected_options : Json # Выбранные опции плана
+    
+    # Зависимые лица
+    enrolled_dependents : BenefitDependent[]
+    
+    # Стоимость
+    employee_contribution : Money(min=0, required)
+    employer_contribution : Money(min=0, required)
+    total_cost : Money(calc=employee_contribution + employer_contribution)
+    
+    # Способ оплаты
+    payment_method : Enum[Payroll,DirectPay,Voucher] = Payroll
+    payment_frequency : Enum[Monthly,BiWeekly,Quarterly,Annual] = Monthly
+    
+    # Изменения
+    change_reason : Enum[NewHire,OpenEnrollment,LifeEvent,Termination,Other] = NewHire
+    change_effective_date : Date
+    
+    # Документы
+    enrollment_form : Attachment(0..1)
+    supporting_documents : Attachment[]
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity BenefitDependent {
+    doc = "Зависимые лица в планах льгот"
+    pk = id
+    
+    benefit_enrollment : BenefitEnrollment(1, backref=enrolled_dependents, cascade)
+    
+    # Персональная информация
+    first_name : Text(1..100, required)
+    last_name : Text(1..100, required)
+    birth_date : Date(required)
+    
+    # Связь с сотрудником
+    relationship : Enum[Spouse,Child,Parent,Other] = Child
+    
+    # Документы
+    id_document_number : Text(max=50)
+    
+    # Статус покрытия
+    coverage_status : Enum[Active,Inactive,Pending] = Active
+    coverage_start_date : Date(required)
+    coverage_end_date : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity BenefitClaim {
+    doc = "Заявки на возмещение по льготам"
+    pk = id
+    
+    # Основная информация
+    claim_number : Code(auto_seq="BC-{YYYY}-{#####}", unique)
+    employee : Employee(1)
+    benefit_enrollment : BenefitEnrollment(1)
+    
+    # Детали заявки
+    claim_date : Date(required)
+    service_date : Date(required)
+    claim_amount : Money(required, min=0)
+    currency : Currency(1)
+    
+    # Описание
+    claim_description : Text(1..1000, required)
+    provider_name : Text(max=200)
+    
+    # Статус заявки
+    claim_status : Enum[Submitted,UnderReview,Approved,Denied,Paid] = Submitted
+    
+    # Обработка
+    reviewed_by : User(0..1)
+    review_date : Date
+    review_notes : Text(max=1000)
+    
+    # Возмещение
+    approved_amount : Money(min=0, default=0)
+    denial_reason : Text(max=500)
+    payment_date : Date
+    payment_reference : Text(max=200)
+    
+    # Документы
+    supporting_documents : Attachment[]
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # 4. Pulse Surveys & NPS
+  entity Survey {
+    doc = "Опросы сотрудников"
+    pk = id
+    
+    # Основная информация
+    survey_code : Code(max=20, unique, required)
+    survey_title : Text(1..200, required, i18n)
+    description : Text(max=2000, i18n)
+    
+    # Тип опроса
+    survey_type : Enum[Pulse,Engagement,NPS,Exit,Onboarding,Training,Custom] = Pulse
+    survey_category : Enum[Satisfaction,Engagement,Culture,Leadership,Benefits,WorkLife] = Engagement
+    
+    # Периодичность
+    frequency : Enum[OneTime,Weekly,Monthly,Quarterly,Annual] = Monthly
+    
+    # Период проведения
+    start_date : Date(required)
+    end_date : Date(required)
+    
+    # Настройки
+    is_anonymous : Bool = true
+    is_mandatory : Bool = false
+    max_responses_per_employee : Int(min=1, default=1)
+    
+    # Таргетирование
+    target_audience : Enum[AllEmployees,Department,Grade,Custom] = AllEmployees
+    target_departments : Department[]
+    target_grades : Grade[]
+    target_employees : Employee[]
+    
+    # Вопросы
+    questions : SurveyQuestion[]
+    
+    # Статус
+    survey_status : Enum[Draft,Active,Paused,Completed,Cancelled] = Draft
+    
+    # Статистика
+    total_invites_sent : Int(min=0, default=0)
+    total_responses : Int(min=0, default=0)
+    response_rate : Decimal(5,2, calc=total_responses / total_invites_sent * 100)
+    
+    # Результаты
+    results_published : Bool = false
+    results_publish_date : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity SurveyQuestion {
+    doc = "Вопросы в опросах"
+    pk = id
+    
+    survey : Survey(1, backref=questions, cascade)
+    
+    # Основная информация
+    question_number : Int(min=1, required)
+    question_text : Text(1..1000, required, i18n)
+    question_description : Text(max=500, i18n)
+    
+    # Тип вопроса
+    question_type : Enum[Rating,MultipleChoice,Text,YesNo,NPS,Likert] = Rating
+    
+    # Параметры
+    is_required : Bool = true
+    allow_comments : Bool = true
+    
+    # Опции ответов (для множественного выбора)
+    answer_options : SurveyAnswerOption[]
+    
+    # Шкала рейтинга
+    rating_scale_min : Int(min=1, default=1)
+    rating_scale_max : Int(min=2, max=10, default=5)
+    rating_scale_labels : Json # Подписи для шкалы
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity SurveyAnswerOption {
+    doc = "Варианты ответов для вопросов"
+    pk = id
+    
+    survey_question : SurveyQuestion(1, backref=answer_options, cascade)
+    
+    option_number : Int(min=1, required)
+    option_text : Text(1..500, required, i18n)
+    option_value : Text(max=100) # Значение для анализа
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity SurveyResponse {
+    doc = "Ответы сотрудников на опросы"
+    pk = id
+    
+    survey : Survey(1)
+    employee : Employee(0..1) # Может быть null для анонимных опросов
+    
+    # Метаданные ответа
+    response_token : Text(max=100, unique) # Уникальный токен для анонимности
+    
+    # Временные метки
+    started_at : DateTime(required)
+    completed_at : DateTime
+    last_updated_at : DateTime(auto_update)
+    
+    # Статус
+    response_status : Enum[InProgress,Completed,Abandoned] = InProgress
+    completion_percentage : Int(min=0, max=100, default=0)
+    
+    # Ответы на вопросы
+    answers : SurveyAnswer[]
+    
+    # Общие комментарии
+    general_comments : Text(max=2000)
+    
+    # Технические данные
+    ip_address : Text(max=45)
+    user_agent : Text(max=500)
+    device_type : Enum[Desktop,Mobile,Tablet] = Desktop
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity SurveyAnswer {
+    doc = "Ответы на конкретные вопросы"
+    pk = id
+    
+    survey_response : SurveyResponse(1, backref=answers, cascade)
+    survey_question : SurveyQuestion(1)
+    
+    # Ответ
+    answer_text : Text(max=2000) # Текстовый ответ
+    answer_number : Decimal(3,2) # Числовой ответ (рейтинги)
+    selected_options : SurveyAnswerOption[] # Выбранные варианты
+    
+    # Комментарии
+    answer_comments : Text(max=1000)
+    
+    # Время ответа
+    time_spent_seconds : Int(min=0, default=0)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity SurveyAnalytics {
+    doc = "Аналитика по опросам"
+    pk = id
+    
+    survey : Survey(1)
+    
+    # Период анализа
+    analysis_date : Date(required, default=today())
+    
+    # Общая статистика
+    total_invites : Int(min=0, default=0)
+    total_responses : Int(min=0, default=0)
+    completion_rate : Decimal(5,2)
+    average_completion_time : Int(min=0) # В минутах
+    
+    # NPS метрики (если применимо)
+    nps_score : Int(min=-100, max=100)
+    promoters_count : Int(min=0, default=0)
+    passives_count : Int(min=0, default=0)
+    detractors_count : Int(min=0, default=0)
+    
+    # Engagement метрики
+    engagement_score : Decimal(4,2, min=0, max=10)
+    satisfaction_score : Decimal(4,2, min=0, max=10)
+    
+    # Сегментация
+    department_breakdown : Json # Разбивка по департаментам
+    grade_breakdown : Json # Разбивка по грейдам
+    tenure_breakdown : Json # Разбивка по стажу
+    
+    # Тренды
+    previous_period_comparison : Json
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Действия модуля Self-Service
+  action UpdateEmployeeProfile(employee: Employee, profile_updates: Json, updated_by: User) {
+    # Получение или создание профиля самообслуживания
+    profile = get_or_create_self_service_profile(employee)
+    
+    # Применение обновлений
+    apply_profile_updates(profile, profile_updates)
+    
+    # Пересчет процента заполнения
+    profile.completion_percentage = calculate_profile_completion(profile)
+    profile.is_profile_complete = profile.completion_percentage >= 90
+    
+    # Обновление основной карточки сотрудника (разрешенные поля)
+    if profile_updates.personal_email {
+      employee.personal_email = profile_updates.personal_email
+    }
+    if profile_updates.personal_phone {
+      employee.personal_phone = profile_updates.personal_phone
+    }
+    
+    # Логирование
+    LogHREvent(Custom, employee, {
+      "action": "profile_updated_self_service",
+      "updated_fields": extract_updated_fields(profile_updates),
+      "completion_percentage": profile.completion_percentage
+    }, today())
+    
+    emit Event.EmployeeProfileUpdatedSelfService(employee.id, profile.completion_percentage)
+  }
+
+  action SubmitDocumentRequest(employee: Employee, request_data: Json) {
+    # Создание запроса документа
+    request = create_document_request(employee, request_data)
+    
+    # Автоматическое назначение HR сотруднику
+    hr_user = assign_document_request_to_hr(request)
+    request.assigned_to = hr_user
+    
+    # Отправка уведомления
+    send_document_request_notification(request, hr_user)
+    
+    # Логирование
+    LogHREvent(Custom, employee, {
+      "action": "document_requested",
+      "document_type": request.document_type,
+      "purpose": request.purpose
+    }, today())
+    
+    emit Event.DocumentRequested(employee.id, request.id, request.document_type)
+  }
+
+  action SubmitOvertimeRequest(employee: Employee, overtime_data: Json) {
+    # Проверка политик сверхурочной работы
+    if !is_overtime_allowed(employee, overtime_data.overtime_date) {
+      throw "Overtime not allowed for this date"
+    }
+    
+    # Создание заявки на сверхурочную работу
+    request = create_overtime_request(employee, overtime_data)
+    
+    # Запуск workflow утверждения
+    workflow = create_overtime_approval_workflow(request)
+    start_approval_workflow(workflow)
+    
+    # Логирование
+    LogHREvent(Custom, employee, {
+      "action": "overtime_requested",
+      "overtime_date": request.overtime_date,
+      "total_hours": request.total_hours,
+      "reason": request.reason
+    }, request.overtime_date)
+    
+    emit Event.OvertimeRequested(employee.id, request.id)
+  }
+
+  action EnrollInBenefit(employee: Employee, benefit_plan: BenefitPlan, enrollment_data: Json) {
+    # Проверка права на участие
+    if !is_eligible_for_benefit(employee, benefit_plan) {
+      throw "Employee not eligible for this benefit plan"
+    }
+    
+    # Проверка периода регистрации
+    if !is_enrollment_period_open(benefit_plan) {
+      throw "Enrollment period is not open"
+    }
+    
+    # Создание регистрации
+    enrollment = create_benefit_enrollment(employee, benefit_plan, enrollment_data)
+    
+    # Добавление зависимых лиц если указаны
+    if enrollment_data.dependents {
+      add_benefit_dependents(enrollment, enrollment_data.dependents)
+    }
+    
+    # Расчет стоимости
+    calculate_benefit_costs(enrollment)
+    
+    # Логирование
+    LogHREvent(BenefitEnrolled, employee, {
+      "benefit_plan": benefit_plan.plan_code,
+      "coverage_level": enrollment.coverage_level,
+      "employee_cost": enrollment.employee_contribution
+    }, enrollment.effective_date)
+    
+    emit Event.BenefitEnrollmentCreated(employee.id, enrollment.id, benefit_plan.id)
+  }
+
+  action SubmitSurveyResponse(survey: Survey, employee: Employee, response_data: Json) {
+    # Проверка возможности участия
+    if !can_participate_in_survey(employee, survey) {
+      throw "Employee cannot participate in this survey"
+    }
+    
+    # Создание или обновление ответа
+    response = get_or_create_survey_response(survey, employee)
+    
+    # Сохранение ответов на вопросы
+    for answer_data in response_data.answers {
+      save_survey_answer(response, answer_data)
+    }
+    
+    # Обновление статуса
+    response.response_status = Completed
+    response.completed_at = now()
+    response.completion_percentage = 100
+    
+    # Обновление статистики опроса
+    update_survey_statistics(survey)
+    
+    # Логирование (анонимно для анонимных опросов)
+    if !survey.is_anonymous {
+      LogHREvent(Custom, employee, {
+        "action": "survey_completed",
+        "survey_code": survey.survey_code,
+        "survey_type": survey.survey_type
+      }, today())
+    }
+    
+    emit Event.SurveyResponseSubmitted(survey.id, response.id, employee?.id)
+  }
+
+  action GenerateSurveyAnalytics(survey: Survey, analysis_date: Date) {
+    # Создание записи аналитики
+    analytics = create_survey_analytics(survey, analysis_date)
+    
+    # Расчет основных метрик
+    analytics.total_invites = count_survey_invites(survey)
+    analytics.total_responses = count_survey_responses(survey)
+    analytics.completion_rate = calculate_completion_rate(survey)
+    
+    # Расчет NPS если применимо
+    if survey.survey_type == NPS {
+      nps_data = calculate_nps_score(survey)
+      analytics.nps_score = nps_data.nps_score
+      analytics.promoters_count = nps_data.promoters
+      analytics.passives_count = nps_data.passives
+      analytics.detractors_count = nps_data.detractors
+    }
+    
+    # Расчет engagement метрик
+    analytics.engagement_score = calculate_engagement_score(survey)
+    analytics.satisfaction_score = calculate_satisfaction_score(survey)
+    
+    # Сегментация данных
+    analytics.department_breakdown = analyze_by_department(survey)
+    analytics.grade_breakdown = analyze_by_grade(survey)
+    analytics.tenure_breakdown = analyze_by_tenure(survey)
+    
+    emit Event.SurveyAnalyticsGenerated(survey.id, analytics.id)
+  }
+
+  # Workflow для обработки документов
+  workflow DocumentRequestProcessing for DocumentRequest initial=Draft {
+    Draft -> Submitted on action SubmitRequest()
+    Submitted -> InProgress on action StartProcessing() if assigned_to != null
+    InProgress -> Ready on action CompleteDocument() if generated_document != null
+    Ready -> Delivered on action DeliverDocument()
+    * -> Cancelled on action CancelRequest()
+  }
+
+  # UI Forms
+  form EmployeeSelfServiceProfileForm for EmployeeSelfServiceProfile layout=2col {
+    group "Основная информация" {
+      preferred_name, bio
+    }
+    
+    group "Контактные предпочтения" {
+      preferred_contact_method
+    }
+    
+    group "Языковые настройки" {
+      interface_language, communication_language
+    }
+    
+    group "Настройки приватности" {
+      profile_visibility, show_contact_info, show_birthday
+    }
+  }
+
+  form DocumentRequestForm for DocumentRequest layout=2col {
+    group "Основная информация" {
+      document_type, document_subtype
+      purpose, recipient
+    }
+    
+    group "Параметры" {
+      language, include_salary
+      date_from, date_to
+    }
+    
+    group "Срочность" {
+      urgency, required_date
+    }
+  }
+
+  form OvertimeRequestForm for OvertimeRequest layout=2col {
+    group "Основная информация" {
+      overtime_date, start_time, end_time
+      overtime_type, is_planned
+    }
+    
+    group "Обоснование" {
+      reason, project_code, task_description
+    }
+    
+    group "Компенсация" {
+      compensation_type, overtime_rate
+    }
+  }
+
+  form BenefitEnrollmentForm for BenefitEnrollment layout=2col {
+    group "Основная информация" {
+      benefit_plan, coverage_level
+      effective_date
+    }
+    
+    group "Стоимость" {
+      employee_contribution, payment_method
+      payment_frequency
+    }
+    
+    group "Изменения" {
+      change_reason, change_effective_date
+    }
+  }
+
+  list DocumentRequestList columns={request_number,employee.full_name,document_type,purpose,request_status,required_date}
+       filters={employee,document_type,request_status,required_date}
+       sort=required_date asc
+       page=25
+
+  list OvertimeRequestList columns={request_number,employee.full_name,overtime_date,total_hours,request_status,submitted_date}
+       filters={employee,overtime_type,request_status,overtime_date}
+       sort=overtime_date desc
+       page=50
+
+  list BenefitEnrollmentList columns={enrollment_number,employee.full_name,benefit_plan.plan_name,coverage_level,enrollment_status,effective_date}
+       filters={employee,benefit_plan,enrollment_status}
+       sort=effective_date desc
+       page=50
+
+  list SurveyList columns={survey_code,survey_title,survey_type,start_date,end_date,survey_status,total_responses,response_rate}
+       filters={survey_type,survey_status,start_date}
+       sort=start_date desc
+       page=25
+
+  list SurveyResponseList columns={survey.survey_title,employee.full_name,response_status,completion_percentage,completed_at}
+       filters={survey,employee,response_status}
+       sort=completed_at desc
+       page=100
+} 

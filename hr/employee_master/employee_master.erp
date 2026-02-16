@@ -1,0 +1,801 @@
+module EmployeeMasterData {
+  doc = "Employee Master & Digital Files - полная карточка сотрудника и цифровой архив"
+
+  # 1. Employee 360° Card
+  entity Employee {
+    doc = "Основная сущность сотрудника с полной информацией"
+    pk = id
+    
+    # Основная идентификация
+    employee_number : Code(auto_seq="EMP-{######}", unique, required)
+    personnel_number : Code(max=20) # Внешний номер из старой системы
+    
+    # Персональная информация
+    first_name : Text(1..100, required)
+    last_name : Text(1..100, required)
+    middle_name : Text(max=100)
+    full_name : Text(calc=first_name + " " + last_name + (middle_name ? " " + middle_name : ""))
+    preferred_name : Text(max=100) # Как обращаться
+    
+    # Документы удостоверяющие личность
+    id_document_type : Enum[NationalID,Passport,DriverLicense,Other] = NationalID
+    id_document_number : Text(max=50, required)
+    id_document_issued_date : Date
+    id_document_expiry_date : Date
+    id_document_issued_by : Text(max=200)
+    
+    # ИИН/SSN
+    national_id : Text(max=20, unique) # ИИН для Казахстана
+    tax_id : Text(max=50) # Налоговый номер
+    social_security_number : Text(max=20) # Номер соцстрахования
+    
+    # Демографические данные
+    birth_date : Date(required)
+    age : Int(calc=years_between(birth_date, today()))
+    gender : Enum[Male,Female,Other,NotSpecified] = NotSpecified
+    marital_status : Enum[Single,Married,Divorced,Widowed,Other] = Single
+    
+    # Контактная информация
+    personal_email : Email(unique)
+    work_email : Email(unique)
+    personal_phone : Phone
+    work_phone : Phone
+    emergency_contact_name : Text(max=200)
+    emergency_contact_phone : Phone
+    emergency_contact_relationship : Text(max=100)
+    
+    # Адреса
+    home_address : Address(required)
+    mailing_address : Address
+    same_as_home : Bool = true # Почтовый адрес совпадает с домашним
+    
+    # Банковские реквизиты
+    bank_accounts : EmployeeBankAccount[]
+    primary_bank_account : EmployeeBankAccount(0..1)
+    
+    # Семейная информация
+    dependents : Dependent[]
+    
+    # Образование
+    education_records : EducationRecord[]
+    highest_education : Enum[HighSchool,Bachelor,Master,PhD,Other] = HighSchool
+    
+    # Языки
+    languages : EmployeeLanguage[]
+    
+    # Фото и согласия
+    photo_url : URL
+    photo_consent : Bool = false
+    
+    # Статус в системе
+    employee_status : Enum[Active,Inactive,Terminated,OnLeave,Suspended] = Active
+    hire_date : Date(required)
+    termination_date : Date
+    termination_reason : Text(max=500)
+    last_working_day : Date
+    
+    # Организационная привязка
+    legal_entity : Company(1)
+    current_position : Position(0..1)
+    
+    # Настройки локализации
+    preferred_language : Code(2, default="en") # ISO 639-1
+    timezone : Text(max=50, default="UTC")
+    date_format : Enum[DDMMYYYY,MMDDYYYY,YYYYMMDD] = DDMMYYYY
+    
+    # Аудит
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+    
+    # Версионирование для audit trail
+    version : Int(default=1)
+    version_history : EmployeeVersion[]
+  }
+
+  entity EmployeeVersion {
+    doc = "История изменений карточки сотрудника"
+    pk = id
+    
+    employee : Employee(1, backref=version_history, cascade)
+    version_number : Int(required)
+    
+    # Снимок данных на момент версии
+    employee_data_snapshot : Json(required)
+    
+    # Метаданные изменения
+    change_type : Enum[Create,Update,StatusChange,Termination] = Update
+    changed_fields : Text[] # Список измененных полей
+    change_reason : Text(max=500)
+    
+    # Кто и когда
+    changed_by : User(1)
+    change_date : DateTime(required)
+    
+    # Workflow
+    approved_by : User(0..1)
+    approval_date : DateTime
+  }
+
+  entity EmployeeBankAccount {
+    doc = "Банковские счета сотрудника"
+    pk = id
+    
+    employee : Employee(1, backref=bank_accounts, cascade)
+    
+    # Банковская информация
+    bank_name : Text(1..200, required)
+    bank_code : Code(max=20) # BIC/SWIFT
+    account_number : Text(1..50, required)
+    iban : Text(max=34) # Международный номер счета
+    
+    # Тип счета
+    account_type : Enum[Checking,Savings,Salary] = Salary
+    currency : Currency(1)
+    
+    # Назначение
+    purpose : Enum[Salary,Bonus,Expense,Other] = Salary
+    allocation_percentage : Decimal(5,2, min=0, max=100, default=100) # Процент зарплаты на этот счет
+    
+    # Статус
+    is_active : Bool = true
+    is_verified : Bool = false
+    verification_date : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity Dependent {
+    doc = "Иждивенцы сотрудника"
+    pk = id
+    
+    employee : Employee(1, backref=dependents, cascade)
+    
+    # Персональная информация
+    first_name : Text(1..100, required)
+    last_name : Text(1..100, required)
+    birth_date : Date(required)
+    
+    # Связь с сотрудником
+    relationship : Enum[Spouse,Child,Parent,Sibling,Other] = Child
+    relationship_details : Text(max=200)
+    
+    # Документы
+    id_document_number : Text(max=50)
+    
+    # Льготы и страхование
+    eligible_for_benefits : Bool = true
+    covered_by_insurance : Bool = false
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity EducationRecord {
+    doc = "Образование сотрудника"
+    pk = id
+    
+    employee : Employee(1, backref=education_records, cascade)
+    
+    # Учебное заведение
+    institution_name : Text(1..200, required)
+    institution_country : Code(2)
+    
+    # Образование
+    degree_type : Enum[HighSchool,Associate,Bachelor,Master,PhD,Certificate,Diploma] = Bachelor
+    degree_name : Text(1..200, required)
+    field_of_study : Text(max=200)
+    specialization : Text(max=200)
+    
+    # Даты
+    start_date : Date
+    end_date : Date
+    graduation_date : Date
+    
+    # Результаты
+    gpa : Decimal(3,2, min=0, max=5) # GPA или средний балл
+    honors : Text(max=200) # Награды, отличия
+    
+    # Статус
+    is_completed : Bool = true
+    is_verified : Bool = false
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity EmployeeLanguage {
+    doc = "Языковые навыки сотрудника"
+    pk = id
+    
+    employee : Employee(1, backref=languages, cascade)
+    
+    language_code : Code(2, required) # ISO 639-1
+    language_name : Text(1..100, required)
+    
+    # Уровни владения
+    speaking_level : Enum[Beginner,Elementary,Intermediate,UpperIntermediate,Advanced,Native] = Intermediate
+    reading_level : Enum[Beginner,Elementary,Intermediate,UpperIntermediate,Advanced,Native] = Intermediate
+    writing_level : Enum[Beginner,Elementary,Intermediate,UpperIntermediate,Advanced,Native] = Intermediate
+    
+    # Сертификаты
+    certification_name : Text(max=200)
+    certification_score : Text(max=50)
+    certification_date : Date
+    
+    is_native : Bool = false
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # 2. Contract & Addenda Vault
+  entity EmploymentContract {
+    doc = "Трудовые договоры и дополнительные соглашения"
+    pk = id
+    
+    employee : Employee(1)
+    
+    # Основная информация
+    contract_number : Code(auto_seq="TC-{YYYY}-{#####}", unique)
+    contract_type : Enum[Permanent,FixedTerm,Probation,Internship,Contractor,PartTime] = Permanent
+    
+    # Даты
+    contract_date : Date(required) # Дата подписания
+    start_date : Date(required) # Дата начала работы
+    end_date : Date # Для срочных договоров
+    probation_period_months : Int(min=0, max=12, default=0)
+    probation_end_date : Date(calc=start_date + probation_period_months.months)
+    
+    # Должность и место работы
+    position : Position(1)
+    work_location : Text(1..500, required)
+    remote_work_allowed : Bool = false
+    remote_work_percentage : Int(min=0, max=100, default=0)
+    
+    # Рабочее время
+    work_schedule : Enum[FullTime,PartTime,Flexible,Shift] = FullTime
+    hours_per_week : Decimal(4,2, min=0, max=168, default=40)
+    
+    # Зарплата
+    base_salary : Money(required, min=0)
+    salary_currency : Currency(1)
+    payment_frequency : Enum[Monthly,BiWeekly,Weekly,Hourly] = Monthly
+    
+    # Льготы
+    vacation_days_per_year : Int(min=0, max=50, default=14)
+    sick_days_per_year : Int(min=0, max=30, default=5)
+    
+    # Статус
+    status : Enum[Draft,Active,Suspended,Terminated,Expired] = Draft
+    
+    # Документы
+    contract_file : Attachment(0..1)
+    signed_contract : Attachment(0..1)
+    
+    # Подписи
+    employee_signed : Bool = false
+    employee_signature_date : Date
+    employer_signed : Bool = false
+    employer_signature_date : Date
+    employer_signatory : User(0..1)
+    
+    # Цифровая подпись
+    employee_digital_signature : Text(max=1000) # КЭП сотрудника
+    employer_digital_signature : Text(max=1000) # КЭП работодателя
+    
+    # Дополнительные соглашения
+    addenda : ContractAddendum[]
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity ContractAddendum {
+    doc = "Дополнительные соглашения к трудовому договору"
+    pk = id
+    
+    employment_contract : EmploymentContract(1, backref=addenda, cascade)
+    
+    # Основная информация
+    addendum_number : Code(auto_seq="ADD-{YYYY}-{#####}", unique)
+    addendum_type : Enum[SalaryChange,PositionChange,LocationChange,ScheduleChange,BenefitsChange,Termination,Other] = SalaryChange
+    
+    # Даты
+    effective_date : Date(required)
+    addendum_date : Date(required) # Дата подписания
+    
+    # Описание изменений
+    change_description : Text(1..2000, required)
+    
+    # Предыдущие значения (JSON)
+    previous_values : Json
+    new_values : Json
+    
+    # Документы
+    addendum_file : Attachment(0..1)
+    signed_addendum : Attachment(0..1)
+    
+    # Подписи
+    employee_signed : Bool = false
+    employee_signature_date : Date
+    employer_signed : Bool = false
+    employer_signature_date : Date
+    
+    # Статус
+    status : Enum[Draft,Active,Superseded] = Draft
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  # 3. Asset Assignment
+  entity EmployeeAsset {
+    doc = "Активы, выданные сотруднику"
+    pk = id
+    
+    employee : Employee(1)
+    
+    # Основная информация об активе
+    asset_number : Code(auto_seq="AST-{######}", unique)
+    asset_name : Text(1..200, required)
+    asset_type : Enum[Laptop,Desktop,Monitor,Phone,Tablet,AccessCard,Uniform,Vehicle,Equipment,Other] = Laptop
+    
+    # Характеристики
+    brand : Text(max=100)
+    model : Text(max=100)
+    serial_number : Text(max=100, unique)
+    asset_tag : Code(max=20, unique) # Инвентарный номер
+    
+    # Финансовая информация
+    purchase_date : Date
+    purchase_price : Money(min=0)
+    currency : Currency(1)
+    depreciation_period_months : Int(min=1, max=120, default=36)
+    current_value : Money(min=0)
+    
+    # Выдача
+    assigned_date : Date(required)
+    expected_return_date : Date
+    actual_return_date : Date
+    
+    # Состояние
+    condition_at_assignment : Enum[New,Good,Fair,Poor] = New
+    condition_at_return : Enum[New,Good,Fair,Poor]
+    
+    # Местоположение
+    current_location : Text(max=200)
+    
+    # Страхование
+    is_insured : Bool = false
+    insurance_policy_number : Text(max=100)
+    
+    # Статус
+    status : Enum[Assigned,Returned,Lost,Damaged,Replaced] = Assigned
+    
+    # Ответственность
+    assigned_by : User(1)
+    return_condition_notes : Text(max=1000)
+    
+    # QR код для отслеживания
+    qr_code : Text(max=500) # QR код с информацией об активе
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity AssetTransfer {
+    doc = "История передачи активов"
+    pk = id
+    
+    asset : EmployeeAsset(1)
+    
+    # Передача
+    from_employee : Employee(0..1)
+    to_employee : Employee(0..1)
+    transfer_date : Date(required)
+    
+    # Тип операции
+    transfer_type : Enum[Assignment,Return,Transfer,Replacement,Lost,Damaged] = Assignment
+    
+    # Состояние при передаче
+    asset_condition : Enum[New,Good,Fair,Poor] = Good
+    condition_notes : Text(max=1000)
+    
+    # Ответственные
+    authorized_by : User(1)
+    received_by : User(0..1) # Кто принял актив
+    
+    created_at : DateTime(auto_create)
+    created_by : User(1)
+  }
+
+  # 4. Off-boarding Checklist
+  entity OffboardingChecklist {
+    doc = "Чек-лист увольнения сотрудника"
+    pk = id
+    
+    employee : Employee(1)
+    
+    # Основная информация
+    checklist_number : Code(auto_seq="OFF-{YYYY}-{####}", unique)
+    termination_date : Date(required)
+    last_working_day : Date(required)
+    termination_type : Enum[Voluntary,Involuntary,Retirement,EndOfContract,Layoff] = Voluntary
+    termination_reason : Text(max=1000)
+    
+    # Статус процесса
+    status : Enum[NotStarted,InProgress,Completed,Cancelled] = NotStarted
+    started_date : Date
+    completed_date : Date
+    
+    # Инициатор
+    initiated_by : User(1)
+    hr_responsible : User(1)
+    
+    # Задачи чек-листа
+    checklist_items : OffboardingItem[]
+    
+    # Финальный расчет
+    final_settlement : EmployeeFinalSettlement(0..1)
+    
+    # Документы
+    termination_letter : Attachment(0..1)
+    exit_interview_notes : Text(max=2000)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity OffboardingItem {
+    doc = "Элементы чек-листа увольнения"
+    pk = id
+    
+    checklist : OffboardingChecklist(1, backref=checklist_items, cascade)
+    
+    # Задача
+    item_name : Text(1..200, required)
+    item_description : Text(max=1000)
+    item_category : Enum[HR,IT,Finance,Legal,Operations,Assets,Access] = HR
+    
+    # Ответственный
+    responsible_department : Text(max=100)
+    assigned_to : User(1)
+    
+    # Статус
+    status : Enum[Pending,InProgress,Completed,NotApplicable] = Pending
+    
+    # Сроки
+    due_date : Date
+    completed_date : Date
+    
+    # Приоритет
+    priority : Enum[Low,Medium,High,Critical] = Medium
+    is_blocking : Bool = false # Блокирует ли завершение процесса
+    
+    # Результат
+    completion_notes : Text(max=1000)
+    completed_by : User(0..1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity EmployeeFinalSettlement {
+    doc = "Окончательный расчет при увольнении"
+    pk = id
+    
+    employee : Employee(1)
+    checklist : OffboardingChecklist(1, backref=final_settlement, cascade)
+    
+    # Период расчета
+    calculation_period_start : Date(required)
+    calculation_period_end : Date(required)
+    
+    # Начисления
+    base_salary_amount : Money(default=0)
+    unused_vacation_amount : Money(default=0)
+    bonus_amount : Money(default=0)
+    overtime_amount : Money(default=0)
+    other_allowances : Money(default=0)
+    
+    # Удержания
+    advance_payments : Money(default=0)
+    loan_repayments : Money(default=0)
+    asset_deductions : Money(default=0)
+    other_deductions : Money(default=0)
+    
+    # Налоги
+    income_tax : Money(default=0)
+    social_contributions : Money(default=0)
+    
+    # Итоговые суммы
+    gross_amount : Money(calc=base_salary_amount + unused_vacation_amount + bonus_amount + overtime_amount + other_allowances)
+    total_deductions : Money(calc=advance_payments + loan_repayments + asset_deductions + other_deductions + income_tax + social_contributions)
+    net_amount : Money(calc=gross_amount - total_deductions)
+    
+    # Валюта
+    currency : Currency(1)
+    
+    # Статус
+    status : Enum[Draft,Calculated,Approved,Paid] = Draft
+    
+    # Утверждение
+    calculated_by : User(1)
+    calculated_date : Date
+    approved_by : User(0..1)
+    approved_date : Date
+    
+    # Выплата
+    payment_date : Date
+    payment_method : Enum[BankTransfer,Cash,Check] = BankTransfer
+    payment_reference : Text(max=200)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Действия модуля Employee Master
+  action CreateEmployeeProfile(personal_data: Json, contract_data: Json, created_by: User) {
+    # Создание основной карточки сотрудника
+    employee = create_employee(personal_data, created_by)
+    
+    # Создание первой версии для audit trail
+    version = create_employee_version(employee, Create, "Initial profile creation", created_by)
+    
+    # Создание трудового договора
+    if contract_data {
+      contract = create_employment_contract(employee, contract_data, created_by)
+    }
+    
+    # Логирование в People Ledger
+    LogHREvent(EmployeeHired, employee, {
+      "personal_data": personal_data,
+      "contract_data": contract_data
+    }, employee.hire_date)
+    
+    emit Event.EmployeeProfileCreated(employee.id, employee.employee_number)
+  }
+
+  action UpdateEmployeeProfile(employee: Employee, field_updates: Json, change_reason: Text, updated_by: User) {
+    # Создание версии с текущим состоянием
+    current_snapshot = create_employee_snapshot(employee)
+    
+    # Применение изменений
+    apply_field_updates(employee, field_updates)
+    employee.version += 1
+    employee.updated_by = updated_by
+    
+    # Создание версии с изменениями
+    version = create_employee_version(employee, Update, change_reason, updated_by)
+    version.employee_data_snapshot = current_snapshot
+    version.changed_fields = extract_changed_fields(field_updates)
+    
+    # Логирование изменений
+    LogHREvent(Custom, employee, {
+      "action": "profile_updated",
+      "changed_fields": version.changed_fields,
+      "change_reason": change_reason
+    }, today())
+    
+    emit Event.EmployeeProfileUpdated(employee.id, version.changed_fields)
+  }
+
+  action AssignAssetToEmployee(employee: Employee, asset_data: Json, assigned_by: User) {
+    # Создание записи об активе
+    asset = create_employee_asset(employee, asset_data, assigned_by)
+    
+    # Создание записи о передаче
+    transfer = create_asset_transfer(asset, null, employee, Assignment, assigned_by)
+    
+    # Генерация QR кода
+    asset.qr_code = generate_asset_qr_code(asset)
+    
+    # Логирование
+    LogHREvent(Custom, employee, {
+      "action": "asset_assigned",
+      "asset_type": asset.asset_type,
+      "asset_number": asset.asset_number
+    }, today())
+    
+    emit Event.AssetAssigned(employee.id, asset.id)
+  }
+
+  action StartOffboardingProcess(employee: Employee, termination_date: Date, termination_type: Enum[Voluntary,Involuntary], reason: Text, initiated_by: User) {
+    # Создание чек-листа увольнения
+    checklist = create_offboarding_checklist(employee, termination_date, termination_type, reason, initiated_by)
+    
+    # Создание стандартных задач чек-листа
+    create_standard_offboarding_items(checklist)
+    
+    # Обновление статуса сотрудника
+    employee.employee_status = Inactive
+    employee.termination_date = termination_date
+    employee.termination_reason = reason
+    
+    # Логирование
+    LogHREvent(EmployeeTerminated, employee, {
+      "termination_type": termination_type,
+      "termination_date": termination_date,
+      "reason": reason
+    }, termination_date)
+    
+    # Запуск workflow увольнения
+    start_offboarding_workflow(checklist)
+    
+    emit Event.OffboardingStarted(employee.id, checklist.id)
+  }
+
+  action CompleteOffboardingItem(item: OffboardingItem, completion_notes: Text, completed_by: User) {
+    item.status = Completed
+    item.completed_date = today()
+    item.completion_notes = completion_notes
+    item.completed_by = completed_by
+    
+    # Проверка завершения всех задач
+    if all_offboarding_items_completed(item.checklist) {
+      item.checklist.status = Completed
+      item.checklist.completed_date = today()
+      
+      emit Event.OffboardingCompleted(item.checklist.employee.id, item.checklist.id)
+    }
+  }
+
+  action CalculateFinalSettlement(checklist: OffboardingChecklist, calculated_by: User) {
+    employee = checklist.employee
+    
+    # Создание финального расчета
+    settlement = create_final_settlement(employee, checklist, calculated_by)
+    
+    # Расчет компонентов
+    settlement.base_salary_amount = calculate_final_salary(employee, checklist.termination_date)
+    settlement.unused_vacation_amount = calculate_unused_vacation(employee)
+    settlement.income_tax = calculate_final_income_tax(settlement.gross_amount)
+    
+    settlement.status = Calculated
+    settlement.calculated_date = today()
+    
+    # Логирование
+    LogHREvent(Custom, employee, {
+      "action": "final_settlement_calculated",
+      "gross_amount": settlement.gross_amount,
+      "net_amount": settlement.net_amount
+    }, today())
+    
+    emit Event.FinalSettlementCalculated(employee.id, settlement.id, settlement.net_amount)
+  }
+
+  # Workflow для процесса увольнения
+  workflow OffboardingProcess for OffboardingChecklist initial=NotStarted {
+    NotStarted -> InProgress on action StartOffboarding()
+    InProgress -> Completed on action CompleteOffboarding() if all_items_completed()
+    InProgress -> Cancelled on action CancelOffboarding()
+    Completed -> InProgress on action ReopenOffboarding() if has_role("HR_Manager")
+  }
+
+  # UI Forms
+  form EmployeeForm for Employee layout=2col {
+    group "Основная информация" {
+      employee_number, first_name, last_name, middle_name
+      preferred_name
+    }
+    
+    group "Документы" {
+      id_document_type, id_document_number
+      national_id, tax_id
+    }
+    
+    group "Персональные данные" {
+      birth_date, gender, marital_status
+    }
+    
+    group "Контакты" {
+      personal_email, work_email
+      personal_phone, work_phone
+    }
+    
+    group "Экстренный контакт" {
+      emergency_contact_name, emergency_contact_phone
+      emergency_contact_relationship
+    }
+    
+    group "Адреса" {
+      home_address, mailing_address, same_as_home
+    }
+    
+    group "Статус" {
+      employee_status, hire_date
+      legal_entity, current_position
+    }
+    
+    group "Настройки" {
+      preferred_language, timezone, date_format
+    }
+  }
+
+  form EmploymentContractForm for EmploymentContract layout=2col {
+    group "Основная информация" {
+      contract_number, contract_type
+      employee, position
+    }
+    
+    group "Даты" {
+      contract_date, start_date, end_date
+      probation_period_months
+    }
+    
+    group "Условия работы" {
+      work_location, work_schedule
+      hours_per_week, remote_work_allowed
+    }
+    
+    group "Зарплата" {
+      base_salary, salary_currency
+      payment_frequency
+    }
+    
+    group "Льготы" {
+      vacation_days_per_year, sick_days_per_year
+    }
+    
+    group "Документы" {
+      contract_file, signed_contract
+    }
+    
+    group "Подписи" {
+      employee_signed, employer_signed
+      employer_signatory
+    }
+  }
+
+  form EmployeeAssetForm for EmployeeAsset layout=2col {
+    group "Основная информация" {
+      asset_number, asset_name, asset_type
+      employee
+    }
+    
+    group "Характеристики" {
+      brand, model, serial_number, asset_tag
+    }
+    
+    group "Финансы" {
+      purchase_date, purchase_price, currency
+      current_value
+    }
+    
+    group "Выдача" {
+      assigned_date, expected_return_date
+      condition_at_assignment
+    }
+    
+    group "Местоположение" {
+      current_location, status
+    }
+  }
+
+  list EmployeeList columns={employee_number,full_name,current_position.title,employee_status,hire_date,legal_entity.name}
+       filters={employee_status,legal_entity,current_position.department,hire_date}
+       sort=employee_number asc
+       page=25
+
+  list EmploymentContractList columns={contract_number,employee.full_name,contract_type,start_date,status}
+       filters={contract_type,status,employee}
+       sort=start_date desc
+       page=25
+
+  list EmployeeAssetList columns={asset_number,asset_name,employee.full_name,asset_type,assigned_date,status}
+       filters={asset_type,status,employee}
+       sort=assigned_date desc
+       page=50
+
+  list OffboardingChecklistList columns={checklist_number,employee.full_name,termination_date,status,completed_date}
+       filters={status,termination_date,employee}
+       sort=termination_date desc
+       page=25
+} 

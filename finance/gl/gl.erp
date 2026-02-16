@@ -1,0 +1,531 @@
+module GeneralLedger {
+  doc = "General Ledger - главная книга и план счетов"
+
+  # Chart of Accounts Designer
+  entity AccountType {
+    doc = "Типы счетов для плана счетов"
+    pk = id
+    
+    code : Code(max=10, unique, required)
+    name : Text(1..100, required, i18n)
+    category : Enum[Asset,Liability,Equity,Revenue,Expense] = Asset
+    
+    # Свойства типа
+    normal_balance : Enum[Debit,Credit] = Debit
+    is_balance_sheet : Bool = true
+    is_profit_loss : Bool = false
+    is_cash_flow : Bool = false
+    
+    # Настройки отображения
+    sort_order : Int(default=0)
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity Account {
+    doc = "План счетов"
+    pk = id
+    
+    # Иерархическая структура
+    code : Code(max=20, unique, required)
+    name : Text(1..200, required, i18n)
+    description : Text(max=500, i18n)
+    
+    # Иерархия
+    parent_account : Account(0..1)
+    level : Int(min=1, max=10, default=1)
+    path : Text(max=500) # Полный путь в иерархии
+    
+    # Тип и свойства
+    account_type : AccountType(1)
+    is_leaf : Bool = true # Конечный счёт (можно проводить операции)
+    is_control : Bool = false # Контрольный счёт
+    
+    # Настройки учёта
+    company : Company(1)
+    ledger_type : LedgerType(1)
+    currency : Currency(0..1) # Валютный счёт
+    
+    # Сегменты (аналитика)
+    required_segments : Enum[Entity,CostCenter,Project,Product,Region,Custom][]
+    
+    # Настройки
+    is_active : Bool = true
+    is_reconcilable : Bool = false # Требует сверки
+    auto_reconcile : Bool = false
+    
+    # Шаблоны и маски
+    code_mask : Text(max=50) # Маска для дочерних счетов
+    name_template : Text(max=200) # Шаблон имени
+    
+    # Аудит
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity AccountTemplate {
+    doc = "Шаблоны планов счетов (IFRS, US-GAAP, KZ-NFRK)"
+    pk = id
+    
+    name : Text(1..100, required, i18n)
+    description : Text(max=500, i18n)
+    standard : Enum[IFRS,US_GAAP,KZ_GAAP,RU_GAAP] = IFRS
+    country_code : Code(2) # KZ, RU, US
+    version : Text(max=20)
+    
+    # Настройки
+    is_default : Bool = false
+    is_active : Bool = true
+    
+    # Данные шаблона (JSON структура)
+    template_data : Json
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Journal Entry Engine (расширение базового)
+  entity JournalEntryTemplate {
+    doc = "Шаблоны типовых проводок"
+    pk = id
+    
+    code : Code(max=20, unique, required)
+    name : Text(1..200, required, i18n)
+    description : Text(max=500, i18n)
+    
+    # Настройки
+    company : Company(1)
+    is_active : Bool = true
+    is_recurring : Bool = false
+    
+    # Шаблон строк
+    template_lines : JournalEntryTemplateLines*
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity JournalEntryTemplateLines {
+    doc = "Строки шаблона проводки"
+    pk = id
+    
+    template : JournalEntryTemplate(1, backref=template_lines, cascade)
+    line_number : Int(min=1, required)
+    
+    # Счёт и аналитика
+    account : Account(1)
+    segment_template : Text(max=200) # Шаблон сегментов
+    
+    # Тип суммы
+    amount_type : Enum[Fixed,Variable,Calculated] = Variable
+    debit_formula : Text(max=500) # Формула для дебета
+    credit_formula : Text(max=500) # Формула для кредита
+    
+    description_template : Text(max=500)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity RecurringJournalEntry {
+    doc = "Периодические проводки"
+    pk = id
+    
+    template : JournalEntryTemplate(1)
+    company : Company(1)
+    
+    # Расписание
+    name : Text(1..200, required)
+    frequency : Enum[Daily,Weekly,Monthly,Quarterly,Yearly] = Monthly
+    start_date : Date(required)
+    end_date : Date
+    next_run_date : Date(required)
+    
+    # Настройки
+    is_active : Bool = true
+    auto_post : Bool = false
+    
+    # Последнее выполнение
+    last_run_date : Date
+    last_entry : JournalEntry(0..1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Accruals & Schedules
+  entity AccrualSchedule {
+    doc = "Расписание начислений (доходы/расходы будущих периодов)"
+    pk = id
+    
+    company : Company(1)
+    
+    # Основные данные
+    schedule_number : Code(auto_seq="AS-{YYYY}-{####}")
+    name : Text(1..200, required)
+    description : Text(max=500)
+    
+    # Тип начисления
+    accrual_type : Enum[DeferredRevenue,DeferredExpense,PrepaidExpense,AccruedRevenue,AccruedExpense]
+    
+    # Суммы и валюта
+    total_amount : Money(required, min=0)
+    currency : Currency(1)
+    remaining_amount : Money(calc=total_amount - sum(lines.posted_amount))
+    
+    # Расписание
+    start_date : Date(required)
+    end_date : Date(required)
+    frequency : Enum[Monthly,Quarterly,Daily,Custom] = Monthly
+    
+    # Счета
+    balance_account : Account(1) # Счёт баланса (актив/пассив)
+    expense_revenue_account : Account(1) # Счёт доходов/расходов
+    
+    # Статус
+    status : Enum[Draft,Active,Completed,Cancelled] = Draft
+    
+    # Строки расписания
+    lines : AccrualScheduleLine*
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity AccrualScheduleLine {
+    doc = "Строка расписания начислений"
+    pk = id
+    
+    schedule : AccrualSchedule(1, backref=lines, cascade)
+    line_number : Int(min=1, required)
+    
+    # Период начисления
+    accrual_date : Date(required)
+    period : FiscalPeriod(1)
+    
+    # Суммы
+    scheduled_amount : Money(required, min=0)
+    posted_amount : Money(default=0, min=0)
+    
+    # Проводка
+    journal_entry : JournalEntry(0..1)
+    
+    # Статус
+    status : Enum[Pending,Posted,Cancelled] = Pending
+    posted_date : Date
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Period Close Checklist
+  entity PeriodCloseChecklist {
+    doc = "Чек-лист закрытия периода"
+    pk = id
+    
+    company : Company(1)
+    period : FiscalPeriod(1)
+    
+    # Основные данные
+    name : Text(1..200, required)
+    description : Text(max=500)
+    
+    # Настройки
+    is_template : Bool = false
+    template : PeriodCloseChecklist(0..1) # Ссылка на шаблон
+    
+    # Статус
+    status : Enum[NotStarted,InProgress,Completed,OnHold] = NotStarted
+    completion_percentage : Int(min=0, max=100, calc=completed_tasks_percentage())
+    
+    # Даты
+    start_date : Date
+    target_date : Date(required)
+    completion_date : Date
+    
+    # Ответственный
+    owner : User(1)
+    
+    # Задачи
+    tasks : PeriodCloseTask*
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity PeriodCloseTask {
+    doc = "Задача в чек-листе закрытия периода"
+    pk = id
+    
+    checklist : PeriodCloseChecklist(1, backref=tasks, cascade)
+    task_number : Int(min=1, required)
+    
+    # Основные данные
+    name : Text(1..200, required)
+    description : Text(max=1000)
+    instructions : Text(max=2000) # Инструкции по выполнению
+    
+    # Зависимости
+    depends_on : PeriodCloseTask[] # Задачи-предшественники
+    
+    # Ответственность
+    assigned_to : User(1)
+    role_required : Text(max=50) # Требуемая роль
+    
+    # Статус и даты
+    status : Enum[NotStarted,InProgress,Completed,Skipped,Failed] = NotStarted
+    priority : Enum[Low,Medium,High,Critical] = Medium
+    
+    start_date : Date
+    due_date : Date(required)
+    completion_date : Date
+    
+    # Результат
+    completion_notes : Text(max=1000)
+    attachments : Attachment[]
+    
+    # Настройки
+    is_mandatory : Bool = true
+    estimated_hours : Decimal(4,2)
+    actual_hours : Decimal(4,2)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Currency Revaluation
+  entity CurrencyRevaluation {
+    doc = "Переоценка валютных остатков"
+    pk = id
+    
+    company : Company(1)
+    
+    # Основные данные
+    revaluation_number : Code(auto_seq="CR-{YYYY}-{####}")
+    revaluation_date : Date(required)
+    period : FiscalPeriod(1)
+    
+    # Настройки переоценки
+    base_currency : Currency(1)
+    revaluation_method : Enum[CurrentRate,HistoricalRate,AverageRate] = CurrentRate
+    
+    # Счета для разниц
+    unrealized_gain_account : Account(1)
+    unrealized_loss_account : Account(1)
+    
+    # Статус
+    status : Enum[Draft,Calculated,Posted] = Draft
+    
+    # Результаты
+    total_gain : Money(default=0)
+    total_loss : Money(default=0)
+    net_effect : Money(calc=total_gain - total_loss)
+    
+    # Проводка
+    journal_entry : JournalEntry(0..1)
+    
+    # Детали переоценки
+    details : CurrencyRevaluationDetail*
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity CurrencyRevaluationDetail {
+    doc = "Детали переоценки валютных остатков"
+    pk = id
+    
+    revaluation : CurrencyRevaluation(1, backref=details, cascade)
+    
+    # Счёт и валюта
+    account : Account(1)
+    currency : Currency(1)
+    
+    # Остатки
+    balance_fc : Money(required) # Остаток в валюте
+    old_rate : Decimal(15,6, required) # Старый курс
+    new_rate : Decimal(15,6, required) # Новый курс
+    
+    # Суммы в базовой валюте
+    old_balance_bc : Money(calc=balance_fc * old_rate)
+    new_balance_bc : Money(calc=balance_fc * new_rate)
+    
+    # Разница
+    revaluation_difference : Money(calc=new_balance_bc - old_balance_bc)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Audit Trail (расширение базового)
+  entity GLAuditLog {
+    doc = "Журнал аудита операций GL"
+    pk = id
+    
+    # Основные данные
+    company : Company(1)
+    table_name : Text(max=100, required)
+    record_id : Text(max=100, required)
+    operation : Enum[Create,Update,Delete,Post,Reverse] = Update
+    
+    # Пользователь и время
+    user : User(1)
+    timestamp : DateTime(auto_create)
+    session_id : Text(max=100)
+    ip_address : Text(max=45)
+    
+    # Данные изменений
+    old_values : Json
+    new_values : Json
+    changed_fields : Text[]
+    
+    # Контекст
+    business_context : Text(max=500)
+    reference_number : Text(max=100)
+    
+    # Безопасность
+    hash : Text(max=256) # Хеш для проверки целостности
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Действия модуля GL
+  action CreateAccountFromTemplate(template: AccountTemplate, company: Company) {
+    # Создание плана счетов на основе шаблона
+    accounts = parse_template(template.template_data)
+    
+    for account_data in accounts {
+      create_account(account_data, company)
+    }
+    
+    emit Event.AccountsCreatedFromTemplate(template.id, company.id)
+  }
+
+  action ExecuteRecurringEntry(recurring: RecurringJournalEntry) when recurring.is_active {
+    # Создание проводки на основе шаблона
+    entry = create_from_template(recurring.template, recurring.next_run_date)
+    
+    if recurring.auto_post {
+      PostJournalEntry(entry)
+    }
+    
+    # Обновление расписания
+    recurring.last_run_date = recurring.next_run_date
+    recurring.next_run_date = calculate_next_run_date(recurring)
+    recurring.last_entry = entry
+    
+    emit Event.RecurringEntryExecuted(recurring.id, entry.id)
+  }
+
+  action ProcessAccrualSchedule(schedule: AccrualSchedule) when schedule.status == Active {
+    # Обработка строк расписания на текущую дату
+    pending_lines = schedule.lines.where(status == Pending && accrual_date <= today())
+    
+    for line in pending_lines {
+      entry = create_accrual_entry(line)
+      PostJournalEntry(entry)
+      
+      line.journal_entry = entry
+      line.status = Posted
+      line.posted_date = today()
+      line.posted_amount = line.scheduled_amount
+    }
+    
+    # Проверка завершения расписания
+    if schedule.remaining_amount == 0 {
+      schedule.status = Completed
+    }
+    
+    emit Event.AccrualScheduleProcessed(schedule.id)
+  }
+
+  action CalculateCurrencyRevaluation(revaluation: CurrencyRevaluation) when revaluation.status == Draft {
+    # Получение валютных остатков
+    currency_accounts = get_currency_accounts(revaluation.company, revaluation.revaluation_date)
+    
+    total_gain = 0
+    total_loss = 0
+    
+    for account_balance in currency_accounts {
+      detail = create_revaluation_detail(account_balance, revaluation)
+      
+      if detail.revaluation_difference > 0 {
+        total_gain += detail.revaluation_difference
+      } else {
+        total_loss += abs(detail.revaluation_difference)
+      }
+    }
+    
+    revaluation.total_gain = total_gain
+    revaluation.total_loss = total_loss
+    revaluation.status = Calculated
+    
+    emit Event.CurrencyRevaluationCalculated(revaluation.id)
+  }
+
+  action CompleteClosingTask(task: PeriodCloseTask, notes: Text) when task.status == InProgress {
+    task.status = Completed
+    task.completion_date = today()
+    task.completion_notes = notes
+    
+    # Проверка завершения всего чек-листа
+    checklist = task.checklist
+    if all_tasks_completed(checklist) {
+      checklist.status = Completed
+      checklist.completion_date = today()
+    }
+    
+    emit Event.PeriodCloseTaskCompleted(task.id, checklist.id)
+  }
+
+  # UI Forms для GL модуля
+  form AccountForm for Account layout=2col {
+    group "Основная информация" {
+      code, name, description
+      account_type, parent_account
+    }
+    
+    group "Настройки учёта" {
+      company, ledger_type, currency
+      is_leaf, is_control, is_active
+    }
+    
+    group "Аналитика" collapsible {
+      required_segments
+      is_reconcilable, auto_reconcile
+    }
+    
+    group "Шаблоны" collapsible {
+      code_mask, name_template
+    }
+  }
+
+  form JournalEntryForm for JournalEntry layout=1col {
+    group "Заголовок" {
+      journal_number, reference, description
+      entry_date, posting_date, currency
+    }
+    
+    group "Строки проводки" {
+      lines # Табличная часть
+    }
+    
+    group "Приложения" collapsible {
+      attachments
+    }
+  }
+
+  list AccountList columns={code,name,account_type.name,is_active} 
+       filters={account_type,is_active,company} 
+       sort=code asc 
+       page=50
+
+  list JournalEntryList columns={journal_number,description,entry_date,status} 
+       filters={status,period,source_type} 
+       sort=entry_date desc 
+       page=25
+} 

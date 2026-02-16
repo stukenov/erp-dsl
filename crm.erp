@@ -1,0 +1,546 @@
+erp CRMERP 1.0
+use pack Base.v1, CRM.v2025, Marketing.v1, Sales.v1, GDPR.v1, ML.v1
+
+module CRMRevenueOps {
+  doc = "CRM & Revenue Ops - сквозной управляемый процесс от лида до денежного потока"
+  
+  # Подключение всех подмодулей
+  include "crm/leads/leads.erp"
+  include "crm/pipeline/pipeline.erp" 
+  include "crm/accounts/accounts.erp"
+  include "crm/cpq/cpq.erp"
+  include "crm/email/email.erp"
+  include "crm/reporting/crm_reporting.erp"
+  include "crm/lifecycle/lifecycle.erp"
+  include "crm/governance/crm_governance.erp"
+
+  # Общая платформа взаимодействий
+  entity UnifiedActivityStore {
+    doc = "Единое хранилище событий лид-контакт-сделка-платёж с event sourcing"
+    pk = id
+    
+    # Основные данные
+    event_id : Code(unique, required, auto_seq="EVT-{YYYY}-{##########}")
+    event_type : Enum[LeadCreated,ContactMade,DealUpdated,PaymentReceived,EmailSent,CallMade,MeetingScheduled,QuoteSent,ContractSigned,Custom]
+    
+    # Временные метки
+    event_timestamp : DateTime(auto_create)
+    event_date : Date(calc=event_timestamp.date)
+    
+    # Участники события
+    person : Person(0..1)
+    account : Account(0..1)
+    user : User(0..1) # Сотрудник, инициировавший событие
+    
+    # Контекст события
+    source_system : Enum[CRM,Website,Email,Phone,Social,API,Import,Manual] = CRM
+    source_reference : Text(max=200) # ID в источнике
+    
+    # Данные события (JSON)
+    event_data : Json(required)
+    
+    # Метрики
+    revenue_impact : Money(min=0, default=0) # Влияние на выручку
+    pipeline_impact : Money(min=0, default=0) # Влияние на пайплайн
+    
+    # Геолокация
+    ip_address : Text(max=45)
+    country_code : Code(2)
+    city : Text(max=100)
+    
+    # UTM метки
+    utm_source : Text(max=100)
+    utm_medium : Text(max=100)
+    utm_campaign : Text(max=100)
+    utm_term : Text(max=100)
+    utm_content : Text(max=100)
+    
+    # Устройство
+    device_type : Enum[Desktop,Mobile,Tablet,Unknown] = Unknown
+    user_agent : Text(max=500)
+    
+    # Обработка
+    processed : Bool = false
+    processed_at : DateTime
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity IdentityGraph {
+    doc = "Граф идентичности - связывает email, телефон, соцсети в единую персону"
+    pk = id
+    
+    # Основная персона
+    master_person : Person(1)
+    
+    # Все связанные идентификаторы
+    identities : Identity*
+    
+    # Уверенность в связи
+    confidence_score : Decimal(3,2, min=0, max=1, default=0.5)
+    
+    # Метод связывания
+    merge_method : Enum[ExactMatch,FuzzyMatch,Manual,ML] = ExactMatch
+    merge_reason : Text(max=500)
+    
+    # Аудит
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    last_merged_at : DateTime
+  }
+
+  entity Identity {
+    doc = "Идентификатор персоны (email, телефон, соцсети, device ID)"
+    pk = id
+    
+    identity_graph : IdentityGraph(1, backref=identities, cascade)
+    
+    # Тип идентификатора
+    identity_type : Enum[Email,Phone,SocialMedia,DeviceID,CookieID,IP,Custom] = Email
+    identity_value : Text(1..500, required)
+    
+    # Платформа (для соцсетей)
+    platform : Enum[Facebook,LinkedIn,Twitter,Instagram,WhatsApp,Telegram,Other]
+    
+    # Статус верификации
+    verified : Bool = false
+    verification_date : DateTime
+    verification_method : Text(max=100)
+    
+    # Активность
+    last_seen : DateTime
+    activity_score : Int(min=0, max=100, default=0)
+    
+    # Согласия
+    marketing_consent : Bool = false
+    consent_date : DateTime
+    consent_source : Text(max=200)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity Person {
+    doc = "Физическое лицо в системе CRM"
+    pk = id
+    
+    # Основная информация
+    first_name : Text(1..100, required)
+    last_name : Text(1..100, required)
+    middle_name : Text(max=100)
+    full_name : Text(calc=first_name + " " + last_name)
+    
+    # Контакты
+    primary_email : Email
+    secondary_email : Email
+    primary_phone : Phone
+    secondary_phone : Phone
+    
+    # Профессиональная информация
+    job_title : Text(max=200)
+    department : Text(max=100)
+    seniority_level : Enum[Individual,Manager,Director,VP,CLevel,Owner] = Individual
+    
+    # Связь с организацией
+    primary_account : Account(0..1)
+    accounts : Account[] # Может работать в нескольких компаниях
+    
+    # Демография
+    birth_date : Date
+    gender : Enum[Male,Female,Other,NotSpecified] = NotSpecified
+    
+    # Адрес
+    address : Address
+    
+    # Социальные сети
+    linkedin_url : URL
+    facebook_url : URL
+    twitter_handle : Text(max=50)
+    
+    # CRM данные
+    lead_source : Enum[Website,Referral,Social,Email,Phone,Event,Advertisement,Partner,Other]
+    lead_source_detail : Text(max=200)
+    
+    # Скоринг
+    lead_score : Int(min=0, max=100, default=0)
+    engagement_score : Int(min=0, max=100, default=0)
+    last_score_update : DateTime
+    
+    # Статус
+    status : Enum[Lead,Prospect,Customer,Former Customer,Disqualified] = Lead
+    lifecycle_stage : Enum[Subscriber,Lead,MarketingQualifiedLead,SalesQualifiedLead,Opportunity,Customer,Evangelist] = Lead
+    
+    # Владение
+    owner : User(0..1) # Ответственный менеджер
+    
+    # Согласия и предпочтения
+    email_opt_in : Bool = false
+    sms_opt_in : Bool = false
+    call_opt_in : Bool = false
+    
+    # Do Not Contact
+    do_not_email : Bool = false
+    do_not_call : Bool = false
+    do_not_sms : Bool = false
+    
+    # Активность
+    last_activity_date : DateTime
+    last_contact_date : DateTime
+    next_contact_date : DateTime
+    
+    # Теги и сегменты
+    tags : Text[]
+    
+    # Аудит
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity Account {
+    doc = "Организация/компания в CRM"
+    pk = id
+    
+    # Основная информация
+    account_name : Text(1..200, required)
+    legal_name : Text(1..300)
+    account_number : Code(auto_seq="ACC-{######}", unique)
+    
+    # Идентификаторы
+    tax_id : TaxID
+    registration_number : Text(max=50)
+    website : URL
+    
+    # Тип и размер
+    account_type : Enum[Prospect,Customer,Partner,Competitor,Former Customer] = Prospect
+    industry : Text(max=100)
+    company_size : Enum[Startup,SMB,MidMarket,Enterprise] = SMB
+    employee_count : Int(min=1)
+    annual_revenue : Money(min=0)
+    
+    # Адрес
+    billing_address : Address
+    shipping_address : Address
+    
+    # Иерархия
+    parent_account : Account(0..1)
+    account_hierarchy_level : Int(min=1, default=1)
+    
+    # Владение и территория
+    owner : User(1) # Account Executive
+    territory : Territory(0..1)
+    
+    # CRM данные
+    lead_source : Enum[Website,Referral,Social,Email,Phone,Event,Advertisement,Partner,Other]
+    
+    # Статус
+    status : Enum[Active,Inactive,Prospect,Customer] = Prospect
+    
+    # Контакты в компании
+    contacts : Person[]
+    primary_contact : Person(0..1)
+    
+    # Активность
+    last_activity_date : DateTime
+    next_activity_date : DateTime
+    
+    # Теги
+    tags : Text[]
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity Territory {
+    doc = "Территории продаж"
+    pk = id
+    
+    territory_name : Text(1..100, required)
+    description : Text(max=500)
+    
+    # Географические границы
+    countries : Code[]
+    regions : Text[]
+    cities : Text[]
+    
+    # Критерии
+    industry_focus : Text[]
+    company_size_focus : Enum[Startup,SMB,MidMarket,Enterprise][]
+    revenue_range_min : Money(min=0)
+    revenue_range_max : Money(min=0)
+    
+    # Ответственный
+    territory_manager : User(1)
+    
+    # Статус
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity WebhookEndpoint {
+    doc = "Endpoints для приёма событий с внешних источников"
+    pk = id
+    
+    # Основные данные
+    endpoint_name : Text(1..100, required)
+    endpoint_url : Text(1..500, required) # Полный URL
+    
+    # Тип источника
+    source_type : Enum[LandingPage,WhatsApp,Telegram,Facebook,LinkedIn,API,Scanner,Custom] = API
+    
+    # Аутентификация
+    auth_type : Enum[None,ApiKey,Bearer,Basic,Signature] = None
+    api_key : Text(max=200)
+    secret_key : Text(max=200)
+    
+    # Настройки обработки
+    auto_create_leads : Bool = true
+    auto_assign : Bool = true
+    default_lead_source : Enum[Website,Referral,Social,Email,Phone,Event,Advertisement,Partner,Other] = Website
+    
+    # Маппинг полей
+    field_mapping : Json # Соответствие полей webhook → CRM
+    
+    # Фильтры
+    filter_rules : Json # Правила фильтрации входящих данных
+    
+    # Статус
+    is_active : Bool = true
+    
+    # Статистика
+    total_requests : Int(default=0)
+    successful_requests : Int(default=0)
+    failed_requests : Int(default=0)
+    last_request_date : DateTime
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity ConsentRecord {
+    doc = "Записи согласий на обработку данных (GDPR/PDPL)"
+    pk = id
+    
+    person : Person(1)
+    
+    # Тип согласия
+    consent_type : Enum[Marketing,DataProcessing,Communication,Profiling,ThirdPartySharing] = DataProcessing
+    
+    # Статус
+    consent_status : Enum[Given,Withdrawn,Expired] = Given
+    
+    # Даты
+    consent_given_date : DateTime(required)
+    consent_withdrawn_date : DateTime
+    expiry_date : DateTime
+    
+    # Источник согласия
+    consent_source : Enum[Website,Email,Phone,InPerson,Import,API] = Website
+    consent_method : Text(max=200) # Детали получения согласия
+    
+    # IP и геолокация
+    ip_address : Text(max=45)
+    country_code : Code(2)
+    
+    # Доказательства
+    evidence_data : Json # Данные для подтверждения согласия
+    
+    # Правовое основание
+    legal_basis : Enum[Consent,Contract,LegalObligation,VitalInterests,PublicTask,LegitimateInterests] = Consent
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Базовые действия общей платформы
+  action CreateActivityEvent(event_type: Enum[LeadCreated,ContactMade,DealUpdated], person: Person, account: Account, event_data: Json) {
+    # Создание события в Unified Activity Store
+    event = create_activity_event(event_type, person, account, event_data)
+    
+    # Извлечение UTM меток если есть
+    if event_data.utm_source {
+      event.utm_source = event_data.utm_source
+      event.utm_medium = event_data.utm_medium
+      event.utm_campaign = event_data.utm_campaign
+      event.utm_term = event_data.utm_term
+      event.utm_content = event_data.utm_content
+    }
+    
+    # Обогащение геоданными
+    if event_data.ip_address {
+      geo_data = enrich_with_geo_data(event_data.ip_address)
+      event.country_code = geo_data.country_code
+      event.city = geo_data.city
+    }
+    
+    # Отправка в Kafka для обработки
+    emit Event.ActivityCreated(event.id, event_type, person.id, account.id)
+  }
+
+  action MergePersonIdentities(master_person: Person, duplicate_person: Person, confidence: Decimal) {
+    # Создание или обновление Identity Graph
+    identity_graph = get_or_create_identity_graph(master_person)
+    
+    # Перенос всех идентификаторов
+    duplicate_identities = get_person_identities(duplicate_person)
+    
+    for identity in duplicate_identities {
+      identity.identity_graph = identity_graph
+    }
+    
+    # Обновление уверенности
+    identity_graph.confidence_score = confidence
+    identity_graph.merge_method = if confidence > 0.9 then ExactMatch else FuzzyMatch
+    identity_graph.last_merged_at = now()
+    
+    # Перенос активностей
+    transfer_activities(duplicate_person, master_person)
+    
+    # Деактивация дубликата
+    duplicate_person.status = Former Customer
+    
+    emit Event.PersonMerged(master_person.id, duplicate_person.id, confidence)
+  }
+
+  action ProcessWebhookData(endpoint: WebhookEndpoint, webhook_data: Json) {
+    # Применение фильтров
+    if !passes_filter_rules(webhook_data, endpoint.filter_rules) {
+      endpoint.failed_requests += 1
+      return
+    }
+    
+    # Маппинг полей
+    mapped_data = apply_field_mapping(webhook_data, endpoint.field_mapping)
+    
+    # Создание или обновление лида
+    if endpoint.auto_create_leads {
+      person = create_or_update_person_from_webhook(mapped_data)
+      person.lead_source = endpoint.default_lead_source
+      
+      # Автоматическое назначение
+      if endpoint.auto_assign {
+        assign_lead_to_user(person)
+      }
+      
+      # Создание события активности
+      CreateActivityEvent(LeadCreated, person, person.primary_account, webhook_data)
+    }
+    
+    endpoint.successful_requests += 1
+    endpoint.last_request_date = now()
+    
+    emit Event.WebhookProcessed(endpoint.id, person.id)
+  }
+
+  action RecordConsent(person: Person, consent_type: Enum[Marketing,DataProcessing], consent_status: Enum[Given,Withdrawn], source: Text, evidence: Json) {
+    # Создание записи согласия
+    consent = create_consent_record(person, consent_type, consent_status, source, evidence)
+    
+    # Обновление флагов на персоне
+    if consent_type == Marketing {
+      if consent_status == Given {
+        person.email_opt_in = true
+        person.sms_opt_in = true
+      } else {
+        person.email_opt_in = false
+        person.sms_opt_in = false
+        person.do_not_email = true
+      }
+    }
+    
+    # Создание события активности
+    CreateActivityEvent(Custom, person, person.primary_account, {
+      "action": "consent_" + consent_status.toLowerCase(),
+      "consent_type": consent_type,
+      "source": source
+    })
+    
+    emit Event.ConsentRecorded(person.id, consent_type, consent_status)
+  }
+
+  # Workflow для обработки лидов
+  workflow LeadProcessing for Person initial=Lead {
+    Lead -> MarketingQualifiedLead on action QualifyLead() if lead_score >= 50
+    MarketingQualifiedLead -> SalesQualifiedLead on action AcceptLead() if owner != null
+    SalesQualifiedLead -> Opportunity on action CreateOpportunity()
+    Opportunity -> Customer on action CloseWon()
+    Lead -> Disqualified on action DisqualifyLead()
+    * -> Lead on action RequalifyLead() if status != Customer
+  }
+
+  # UI Forms для общих сущностей
+  form PersonForm for Person layout=2col {
+    group "Основная информация" {
+      first_name, last_name, middle_name
+      primary_email, primary_phone
+      job_title, department, seniority_level
+    }
+    
+    group "Организация" {
+      primary_account
+    }
+    
+    group "CRM данные" {
+      lead_source, lead_source_detail
+      owner, status, lifecycle_stage
+    }
+    
+    group "Скоринг" {
+      lead_score, engagement_score
+    }
+    
+    group "Согласия" {
+      email_opt_in, sms_opt_in, call_opt_in
+      do_not_email, do_not_call, do_not_sms
+    }
+    
+    group "Социальные сети" collapsible {
+      linkedin_url, facebook_url, twitter_handle
+    }
+  }
+
+  form AccountForm for Account layout=2col {
+    group "Основная информация" {
+      account_name, legal_name, account_number
+      website, tax_id, registration_number
+    }
+    
+    group "Классификация" {
+      account_type, industry, company_size
+      employee_count, annual_revenue
+    }
+    
+    group "Владение" {
+      owner, territory
+    }
+    
+    group "Адреса" collapsible {
+      billing_address, shipping_address
+    }
+    
+    group "Иерархия" collapsible {
+      parent_account
+    }
+  }
+
+  list PersonList columns={full_name,primary_email,job_title,primary_account.account_name,status,owner.name}
+       filters={status,lifecycle_stage,owner,lead_source}
+       sort=created_at desc
+       page=25
+
+  list AccountList columns={account_name,account_type,industry,owner.name,annual_revenue,created_at}
+       filters={account_type,industry,owner,company_size}
+       sort=created_at desc
+       page=25
+
+  list UnifiedActivityStoreList columns={event_type,person.full_name,account.account_name,event_timestamp,source_system}
+       filters={event_type,source_system,event_date}
+       sort=event_timestamp desc
+       page=50
+} 

@@ -1,0 +1,203 @@
+module GoodsReceiptMatch {
+  doc = "Goods Receipt & 3-Way Match - приёмка товаров и трёхстороннее сопоставление"
+
+  entity GoodsReceipt {
+    doc = "Приходная накладная"
+    pk = id
+    
+    grn_number : Code(auto_seq="GRN-{YYYY}-{######}", unique, required)
+    purchase_order : PurchaseOrder(1, backref=goods_receipts)
+    
+    # Даты
+    receipt_date : Date(required, default=today())
+    delivery_note_number : Text(max=100)
+    
+    # Статус
+    status : Enum[Draft,Received,QualityChecked,Accepted,Rejected] = Draft
+    
+    # Строки получения
+    receipt_lines : GoodsReceiptLine*
+    
+    # Качество
+    quality_inspection : QualityInspection(0..1)
+    
+    # Получатель
+    received_by : User(1)
+    location : Text(max=200)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity GoodsReceiptLine {
+    doc = "Строка приходной накладной"
+    pk = id
+    
+    grn : GoodsReceipt(1, backref=receipt_lines, cascade)
+    po_line : PurchaseOrderLine(1)
+    
+    received_quantity : Decimal(12,3, min=0, required)
+    rejected_quantity : Decimal(12,3, min=0, default=0)
+    accepted_quantity : Decimal(12,3, calc=received_quantity - rejected_quantity)
+    
+    # Качество
+    quality_status : Enum[NotChecked,Passed,Failed,Conditional] = NotChecked
+    quality_notes : Text(max=1000)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity QualityInspection {
+    doc = "Контроль качества"
+    pk = id
+    
+    grn : GoodsReceipt(1)
+    
+    inspection_date : Date(required, default=today())
+    inspector : User(1)
+    
+    # Результат
+    overall_result : Enum[Passed,Failed,Conditional] = Passed
+    inspection_notes : Text(max=2000)
+    
+    # Чек-лист
+    inspection_items : QualityInspectionItem*
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity QualityInspectionItem {
+    doc = "Пункт контроля качества"
+    pk = id
+    
+    inspection : QualityInspection(1, backref=inspection_items, cascade)
+    
+    check_point : Text(1..200, required)
+    expected_value : Text(max=200)
+    actual_value : Text(max=200)
+    result : Enum[Pass,Fail,NA] = Pass
+    notes : Text(max=500)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity ThreeWayMatch {
+    doc = "Трёхстороннее сопоставление PO-GRN-Invoice"
+    pk = id
+    
+    purchase_order : PurchaseOrder(1)
+    goods_receipt : GoodsReceipt(1)
+    vendor_invoice : VendorInvoice(1)
+    
+    # Статус сопоставления
+    match_status : Enum[Matched,PriceMismatch,QuantityMismatch,DateMismatch,MultipleIssues] = Matched
+    
+    # Толерансы
+    price_variance_percentage : Decimal(5,2, default=0)
+    quantity_variance_percentage : Decimal(5,2, default=0)
+    
+    # Результат
+    auto_approved : Bool = false
+    requires_approval : Bool(calc=match_status != Matched)
+    
+    # Исключения
+    exceptions : MatchException*
+    
+    created_at : DateTime(auto_create)
+    matched_by : User(1)
+  }
+
+  entity MatchException {
+    doc = "Исключения при сопоставлении"
+    pk = id
+    
+    three_way_match : ThreeWayMatch(1, backref=exceptions, cascade)
+    
+    exception_type : Enum[PriceVariance,QuantityVariance,DateVariance,TaxVariance,Other] = PriceVariance
+    description : Text(1..500, required)
+    
+    # Значения
+    expected_value : Text(max=200)
+    actual_value : Text(max=200)
+    variance_amount : Money(default=0)
+    
+    # Статус
+    status : Enum[Open,Resolved,Waived] = Open
+    resolution_notes : Text(max=1000)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Действия
+  action ReceiveGoods(po: PurchaseOrder, receipt_data: Json) {
+    grn = create_goods_receipt(po, receipt_data)
+    grn.received_by = current_user()
+    
+    # Обновление количеств в PO
+    for line in grn.receipt_lines {
+      line.po_line.received_quantity += line.received_quantity
+      
+      if line.po_line.received_quantity >= line.po_line.ordered_quantity {
+        line.po_line.line_status = Received
+      } else {
+        line.po_line.line_status = PartiallyReceived
+      }
+    }
+    
+    # Обновление статуса PO
+    update_po_status_after_receipt(po)
+    
+    emit Event.GoodsReceived(grn.id, po.id)
+  }
+
+  action PerformThreeWayMatch(po: PurchaseOrder, grn: GoodsReceipt, invoice: VendorInvoice) {
+    match = create_three_way_match(po, grn, invoice)
+    
+    # Проверка цен
+    price_variance = calculate_price_variance(po, invoice)
+    if abs(price_variance) > get_price_tolerance() {
+      create_match_exception(match, PriceVariance, "Price variance: " + price_variance + "%")
+      match.match_status = PriceMismatch
+    }
+    
+    # Проверка количеств
+    quantity_variance = calculate_quantity_variance(grn, invoice)
+    if abs(quantity_variance) > get_quantity_tolerance() {
+      create_match_exception(match, QuantityVariance, "Quantity variance: " + quantity_variance + "%")
+      match.match_status = QuantityMismatch
+    }
+    
+    # Автоматическое одобрение если нет исключений
+    if match.exceptions.count() == 0 {
+      match.auto_approved = true
+      approve_invoice_for_payment(invoice)
+    }
+    
+    emit Event.ThreeWayMatchCompleted(match.id, match.match_status)
+  }
+
+  # UI Forms
+  form GoodsReceiptForm for GoodsReceipt layout=2col {
+    group "Основная информация" {
+      grn_number, purchase_order
+      receipt_date, delivery_note_number
+    }
+    
+    group "Получение" {
+      received_by, location
+    }
+    
+    group "Строки получения" {
+      receipt_lines # Табличная часть
+    }
+  }
+
+  list GoodsReceiptList columns={grn_number,purchase_order.po_number,receipt_date,status,received_by.name}
+       filters={status,purchase_order,received_by,receipt_date}
+       sort=receipt_date desc
+       page=25
+
+  list ThreeWayMatchList columns={purchase_order.po_number,match_status,auto_approved,created_at}
+       filters={match_status,auto_approved}
+       sort=created_at desc
+       page=25
+} 

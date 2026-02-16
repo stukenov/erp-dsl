@@ -1,0 +1,829 @@
+module AccountsReceivable {
+  doc = "Accounts Receivable - управление дебиторской задолженностью"
+
+  # Customer Master
+  entity Customer {
+    doc = "Справочник клиентов"
+    pk = id
+    
+    # Основная информация
+    customer_number : Code(auto_seq="C-{######}", unique, required)
+    name : Text(1..200, required, i18n)
+    legal_name : Text(1..300, required)
+    short_name : Text(max=50)
+    
+    # Идентификаторы
+    tax_id : TaxID(unique)
+    registration_number : Text(max=50)
+    vat_number : Text(max=50)
+    
+    # Адреса
+    legal_address : Address(required)
+    postal_address : Address
+    billing_address : Address
+    shipping_address : Address
+    
+    # Контакты
+    primary_contact : Contact
+    billing_contact : Contact
+    contacts : Contact[]
+    
+    # Банковские реквизиты
+    bank_accounts : CustomerBankAccount*
+    
+    # Настройки
+    company : Company(1)
+    customer_group : CustomerGroup(0..1)
+    currency : Currency(1, default="KZT")
+    payment_terms : PaymentTerms(1)
+    
+    # Кредитный контроль
+    credit_limit : Money(min=0, default=0)
+    credit_rating : Enum[A,B,C,D] = B
+    credit_check_required : Bool = true
+    
+    # Настройки выставления счетов
+    invoice_delivery_method : Enum[Email,Portal,EDI,Paper,SMS] = Email
+    invoice_format : Enum[PDF,UBL,EDIFACT,Custom] = PDF
+    supports_einvoice : Bool = false
+    
+    # Настройки платежей
+    preferred_payment_method : Enum[BankTransfer,Card,Cash,Check,Mobile] = BankTransfer
+    auto_payment_enabled : Bool = false
+    
+    # Статус и блокировки
+    status : Enum[Active,Inactive,Blocked,OnHold,Prospect] = Active
+    blocked_reason : Text(max=500)
+    credit_hold : Bool = false
+    
+    # KYC и UBO
+    kyc_status : Enum[NotStarted,InProgress,Approved,Rejected,Expired] = NotStarted
+    kyc_date : Date
+    kyc_expiry_date : Date
+    ubo_verified : Bool = false # Ultimate Beneficial Owner
+    
+    # Договоры и контракты
+    contracts : CustomerContract*
+    
+    # Аудит
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity CustomerGroup {
+    doc = "Группы клиентов"
+    pk = id
+    
+    code : Code(max=20, unique, required)
+    name : Text(1..100, required, i18n)
+    description : Text(max=500, i18n)
+    
+    # Настройки по умолчанию
+    default_payment_terms : PaymentTerms(0..1)
+    default_currency : Currency(0..1)
+    default_credit_limit : Money(min=0)
+    
+    # Скидки и цены
+    discount_percentage : Decimal(5,2, min=0, max=100, default=0)
+    price_list : PriceList(0..1)
+    
+    is_active : Bool = true
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity CustomerBankAccount {
+    doc = "Банковские счета клиента"
+    pk = id
+    
+    customer : Customer(1, backref=bank_accounts, cascade)
+    
+    # Банковские данные
+    account_number : BankAccount(required)
+    bank_name : Text(1..200, required)
+    bank_code : Code(max=20)
+    swift_code : Code(max=11)
+    iban : IBAN
+    
+    # Валюта и тип
+    currency : Currency(1)
+    account_type : Enum[Current,Savings,Foreign] = Current
+    
+    # Настройки
+    is_primary : Bool = false
+    is_active : Bool = true
+    
+    # Для автоплатежей
+    auto_payment_enabled : Bool = false
+    auto_payment_limit : Money(min=0)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity CustomerContract {
+    doc = "Договоры с клиентами"
+    pk = id
+    
+    customer : Customer(1, backref=contracts, cascade)
+    
+    # Основные данные
+    contract_number : Code(max=50, required)
+    name : Text(1..200, required)
+    description : Text(max=1000)
+    contract_type : Enum[Sales,Service,Subscription,Framework] = Sales
+    
+    # Даты и сроки
+    start_date : Date(required)
+    end_date : Date
+    signature_date : Date
+    
+    # Условия
+    currency : Currency(1)
+    total_amount : Money(min=0)
+    payment_terms : PaymentTerms(1)
+    
+    # Автопродление
+    auto_renewal : Bool = false
+    renewal_period : Enum[Month,Quarter,Year] = Year
+    
+    # Статус
+    status : Enum[Draft,Active,Expired,Terminated,OnHold] = Draft
+    
+    # Приложения
+    attachments : Attachment[]
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Invoice Generation
+  entity CustomerInvoice {
+    doc = "Счета клиентам"
+    pk = id
+    
+    # Основная информация
+    invoice_number : Code(auto_seq="INV-{YYYY}-{######}", unique, required)
+    customer : Customer(1)
+    company : Company(1)
+    
+    # Даты
+    invoice_date : Date(required, default=today())
+    due_date : Date(required)
+    service_period_from : Date
+    service_period_to : Date
+    
+    # Суммы
+    currency : Currency(1)
+    subtotal : Money(required, min=0)
+    discount_amount : Money(min=0, default=0)
+    tax_amount : Money(min=0, default=0)
+    total_amount : Money(required, min=0)
+    paid_amount : Money(min=0, default=0)
+    remaining_amount : Money(calc=total_amount - paid_amount)
+    
+    # Налоги
+    tax_rate : Decimal(5,2, min=0, max=100)
+    tax_inclusive : Bool = false
+    
+    # Ссылки на документы
+    sales_order : SalesOrder(0..1)
+    delivery_note : DeliveryNote(0..1)
+    contract : CustomerContract(0..1)
+    
+    # Статус
+    status : Enum[Draft,Sent,Viewed,PartiallyPaid,Paid,Overdue,Cancelled,Credited] = Draft
+    
+    # Отправка
+    sent_date : DateTime
+    sent_method : Enum[Email,Portal,EDI,Paper,SMS]
+    delivery_confirmation : Bool = false
+    
+    # Подписка (для recurring invoices)
+    subscription : Subscription(0..1)
+    is_recurring : Bool = false
+    
+    # E-Invoice
+    einvoice_status : Enum[NotSent,Sent,Accepted,Rejected] = NotSent
+    einvoice_id : Text(max=100)
+    einvoice_response : Json
+    
+    # GL данные
+    journal_entry : JournalEntry(0..1)
+    gl_posted : Bool = false
+    gl_posted_date : Date
+    
+    # Строки счёта
+    lines : CustomerInvoiceLine*
+    
+    # Платежи
+    payments : CustomerPayment[]
+    
+    # Приложения
+    attachments : Attachment[]
+    
+    # Аудит
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity CustomerInvoiceLine {
+    doc = "Строки счёта клиенту"
+    pk = id
+    
+    invoice : CustomerInvoice(1, backref=lines, cascade)
+    line_number : Int(min=1, required)
+    
+    # Товар/услуга
+    description : Text(1..500, required)
+    product : Product(0..1)
+    product_code : Code(max=50)
+    
+    # Количество и цены
+    quantity : Decimal(12,3, min=0, default=1)
+    unit_price : Money(required, min=0)
+    discount_percentage : Decimal(5,2, min=0, max=100, default=0)
+    discount_amount : Money(calc=quantity * unit_price * discount_percentage / 100)
+    line_amount : Money(calc=quantity * unit_price - discount_amount)
+    
+    # Налоги
+    tax_code : TaxCode(0..1)
+    tax_rate : Decimal(5,2, min=0, max=100, default=0)
+    tax_amount : Money(calc=line_amount * tax_rate / 100)
+    
+    # Аналитика
+    cost_center : Segment(0..1)
+    project : Segment(0..1)
+    revenue_account : Account(1)
+    
+    # Ссылка на заказ
+    sales_order_line : SalesOrderLine(0..1)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity Subscription {
+    doc = "Подписки для recurring billing"
+    pk = id
+    
+    customer : Customer(1)
+    
+    # Основные данные
+    subscription_number : Code(auto_seq="SUB-{YYYY}-{####}")
+    name : Text(1..200, required)
+    description : Text(max=500)
+    
+    # Периодичность
+    billing_frequency : Enum[Daily,Weekly,Monthly,Quarterly,Yearly] = Monthly
+    billing_day : Int(min=1, max=31, default=1) # День месяца для выставления
+    
+    # Суммы
+    currency : Currency(1)
+    amount : Money(required, min=0)
+    setup_fee : Money(min=0, default=0)
+    
+    # Даты
+    start_date : Date(required)
+    end_date : Date
+    next_billing_date : Date(required)
+    
+    # Статус
+    status : Enum[Draft,Active,Paused,Cancelled,Expired] = Draft
+    
+    # Настройки
+    auto_invoice : Bool = true
+    auto_send : Bool = true
+    
+    # История счетов
+    invoices : CustomerInvoice[]
+    
+    # Шаблон счёта
+    invoice_template : InvoiceTemplate(0..1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity InvoiceTemplate {
+    doc = "Шаблоны счетов"
+    pk = id
+    
+    company : Company(1)
+    
+    # Основные данные
+    template_name : Text(1..100, required)
+    description : Text(max=500)
+    
+    # Настройки
+    currency : Currency(1)
+    payment_terms : PaymentTerms(1)
+    
+    # Строки шаблона
+    template_lines : InvoiceTemplateLine*
+    
+    # Дизайн
+    template_design : Json # HTML/CSS шаблон
+    logo : Attachment(0..1)
+    
+    is_active : Bool = true
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity InvoiceTemplateLine {
+    doc = "Строки шаблона счёта"
+    pk = id
+    
+    template : InvoiceTemplate(1, backref=template_lines, cascade)
+    line_number : Int(min=1, required)
+    
+    description : Text(1..500, required)
+    product : Product(0..1)
+    quantity : Decimal(12,3, default=1)
+    unit_price : Money(required)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Dunning & Collections
+  entity DunningConfiguration {
+    doc = "Настройки напоминаний о просроченной задолженности"
+    pk = id
+    
+    company : Company(1)
+    
+    # Основные данные
+    name : Text(1..100, required)
+    description : Text(max=500)
+    
+    # Настройки
+    is_active : Bool = true
+    is_default : Bool = false
+    
+    # Уровни напоминаний
+    levels : DunningLevel*
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity DunningLevel {
+    doc = "Уровень напоминания"
+    pk = id
+    
+    configuration : DunningConfiguration(1, backref=levels, cascade)
+    level_number : Int(min=1, required)
+    
+    # Настройки уровня
+    name : Text(1..100, required)
+    days_overdue : Int(min=0, required) # Дни просрочки для активации
+    
+    # Действия
+    send_email : Bool = true
+    send_sms : Bool = false
+    add_interest : Bool = false
+    interest_rate : Decimal(5,2, min=0, max=100)
+    
+    # Блокировки
+    block_customer : Bool = false
+    block_credit : Bool = false
+    
+    # Шаблоны сообщений
+    email_template : Text(max=2000)
+    sms_template : Text(max=160)
+    
+    # Эскалация
+    escalate_to_legal : Bool = false
+    escalate_to_collections : Bool = false
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity DunningRun {
+    doc = "Запуск процесса напоминаний"
+    pk = id
+    
+    company : Company(1)
+    configuration : DunningConfiguration(1)
+    
+    # Основные данные
+    run_number : Code(auto_seq="DUN-{YYYY}-{####}")
+    run_date : Date(required, default=today())
+    
+    # Параметры отбора
+    customer_group : CustomerGroup(0..1)
+    min_amount : Money(min=0)
+    max_overdue_days : Int(min=0)
+    
+    # Статус
+    status : Enum[Draft,Running,Completed,Failed] = Draft
+    
+    # Результаты
+    total_customers : Int(default=0)
+    total_invoices : Int(default=0)
+    total_amount : Money(default=0)
+    
+    # Записи напоминаний
+    records : DunningRecord*
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity DunningRecord {
+    doc = "Запись напоминания клиенту"
+    pk = id
+    
+    dunning_run : DunningRun(1, backref=records, cascade)
+    customer : Customer(1)
+    
+    # Уровень напоминания
+    dunning_level : DunningLevel(1)
+    
+    # Данные о задолженности
+    overdue_amount : Money(required, min=0)
+    overdue_days : Int(required, min=0)
+    
+    # Счета в напоминании
+    invoices : CustomerInvoice[]
+    
+    # Действия
+    email_sent : Bool = false
+    sms_sent : Bool = false
+    interest_charged : Money(min=0, default=0)
+    
+    # Результат
+    status : Enum[Pending,Sent,Responded,Failed] = Pending
+    response_date : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Cash Application
+  entity CustomerPayment {
+    doc = "Платежи от клиентов"
+    pk = id
+    
+    customer : Customer(1)
+    company : Company(1)
+    
+    # Основные данные
+    payment_number : Code(auto_seq="RCPT-{YYYY}-{######}")
+    payment_date : Date(required)
+    value_date : Date(required)
+    
+    # Суммы
+    currency : Currency(1)
+    payment_amount : Money(required, min=0)
+    
+    # Источник платежа
+    payment_method : Enum[BankTransfer,Card,Cash,Check,Mobile,Online] = BankTransfer
+    reference : Text(max=200)
+    bank_reference : Text(max=100)
+    
+    # Банковские данные
+    bank_account : BankAccount(0..1) # Счёт поступления
+    customer_bank_account : CustomerBankAccount(0..1)
+    
+    # Статус
+    status : Enum[Unidentified,Identified,Applied,PartiallyApplied,Refunded] = Unidentified
+    
+    # Автоматическое сопоставление
+    auto_match_confidence : Decimal(3,2, min=0, max=1)
+    match_criteria : Text(max=500)
+    
+    # Применение к счетам
+    applications : PaymentApplication*
+    
+    # GL
+    journal_entry : JournalEntry(0..1)
+    
+    # Файлы
+    bank_statement_line : BankStatementLine(0..1)
+    attachments : Attachment[]
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity PaymentApplication {
+    doc = "Применение платежа к счетам"
+    pk = id
+    
+    payment : CustomerPayment(1, backref=applications, cascade)
+    invoice : CustomerInvoice(1)
+    
+    # Суммы применения
+    applied_amount : Money(required, min=0)
+    discount_taken : Money(min=0, default=0)
+    
+    # Даты
+    application_date : Date(default=today())
+    
+    # Статус
+    status : Enum[Applied,Reversed] = Applied
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Credit Management
+  entity CreditLimit {
+    doc = "Кредитные лимиты клиентов"
+    pk = id
+    
+    customer : Customer(1)
+    
+    # Лимит
+    credit_limit : Money(required, min=0)
+    currency : Currency(1)
+    
+    # Даты
+    effective_date : Date(required)
+    expiry_date : Date
+    
+    # Утверждение
+    approved_by : User(1)
+    approval_date : Date(required)
+    approval_reason : Text(max=500)
+    
+    # Статус
+    status : Enum[Active,Expired,Suspended] = Active
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity CreditCheck {
+    doc = "Проверки кредитоспособности"
+    pk = id
+    
+    customer : Customer(1)
+    
+    # Основные данные
+    check_number : Code(auto_seq="CC-{YYYY}-{####}")
+    check_date : Date(required, default=today())
+    requested_amount : Money(required, min=0)
+    
+    # Результат
+    approved_amount : Money(min=0, default=0)
+    decision : Enum[Approved,PartiallyApproved,Rejected,Pending] = Pending
+    
+    # Обоснование
+    credit_score : Int(min=0, max=1000)
+    risk_factors : Text[]
+    decision_reason : Text(max=1000)
+    
+    # Кто проверял
+    checked_by : User(1)
+    approved_by : User(0..1)
+    
+    # Действие до
+    valid_until : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Действия модуля AR
+  action CreateCustomerInvoice(customer: Customer, invoice_data: Json) {
+    # Создание счёта клиенту
+    invoice = create_invoice_from_data(customer, invoice_data)
+    
+    # Проверка кредитного лимита
+    if customer.credit_check_required {
+      credit_check_result = check_credit_limit(customer, invoice.total_amount)
+      if !credit_check_result.approved {
+        invoice.status = OnHold
+        emit Event.InvoiceOnCreditHold(invoice.id, credit_check_result.reason)
+        return
+      }
+    }
+    
+    # Автоматическая отправка если настроено
+    if invoice_data.auto_send {
+      SendInvoice(invoice)
+    }
+    
+    emit Event.CustomerInvoiceCreated(invoice.id, customer.id)
+  }
+
+  action SendInvoice(invoice: CustomerInvoice) when invoice.status == Draft {
+    customer = invoice.customer
+    
+    # Генерация PDF
+    pdf_file = generate_invoice_pdf(invoice)
+    
+    # Отправка по указанному методу
+    if customer.invoice_delivery_method == Email {
+      send_invoice_email(customer.billing_contact.email, invoice, pdf_file)
+    } else if customer.invoice_delivery_method == SMS {
+      send_invoice_sms(customer.primary_contact.phone, invoice)
+    } else if customer.invoice_delivery_method == Portal {
+      publish_to_customer_portal(invoice)
+    }
+    
+    # E-Invoice если поддерживается
+    if customer.supports_einvoice {
+      send_einvoice(invoice)
+    }
+    
+    # Обновление статуса
+    invoice.status = Sent
+    invoice.sent_date = now()
+    invoice.sent_method = customer.invoice_delivery_method
+    
+    emit Event.InvoiceSent(invoice.id, customer.id)
+  }
+
+  action ProcessSubscriptionBilling(subscription: Subscription) when subscription.status == Active {
+    # Проверка даты выставления
+    if subscription.next_billing_date <= today() {
+      # Создание счёта на основе подписки
+      invoice = create_invoice_from_subscription(subscription)
+      
+      if subscription.auto_send {
+        SendInvoice(invoice)
+      }
+      
+      # Обновление следующей даты
+      subscription.next_billing_date = calculate_next_billing_date(subscription)
+      
+      emit Event.SubscriptionBilled(subscription.id, invoice.id)
+    }
+  }
+
+  action RunDunningProcess(configuration: DunningConfiguration, parameters: Json) {
+    # Создание dunning run
+    run = create_dunning_run(configuration, parameters)
+    
+    # Отбор просроченных счетов
+    overdue_invoices = select_overdue_invoices(parameters)
+    
+    # Группировка по клиентам
+    customer_groups = group_by_customer(overdue_invoices)
+    
+    for customer_group in customer_groups {
+      # Определение уровня напоминания
+      level = determine_dunning_level(customer_group.customer, customer_group.max_overdue_days)
+      
+      if level {
+        record = create_dunning_record(run, customer_group, level)
+        
+        # Отправка напоминаний
+        if level.send_email {
+          send_dunning_email(record)
+        }
+        
+        if level.send_sms {
+          send_dunning_sms(record)
+        }
+        
+        # Начисление процентов
+        if level.add_interest {
+          charge_interest(record)
+        }
+        
+        # Блокировки
+        if level.block_customer {
+          customer_group.customer.status = Blocked
+        }
+      }
+    }
+    
+    run.status = Completed
+    emit Event.DunningProcessCompleted(run.id)
+  }
+
+  action ApplyPaymentToInvoices(payment: CustomerPayment, applications: Json[]) {
+    remaining_amount = payment.payment_amount
+    
+    for app_data in applications {
+      invoice = get_invoice(app_data.invoice_id)
+      applied_amount = min(app_data.amount, remaining_amount, invoice.remaining_amount)
+      
+      if applied_amount > 0 {
+        application = create_payment_application(payment, invoice, applied_amount)
+        
+        # Обновление счёта
+        invoice.paid_amount += applied_amount
+        if invoice.remaining_amount == 0 {
+          invoice.status = Paid
+        } else if invoice.paid_amount > 0 {
+          invoice.status = PartiallyPaid
+        }
+        
+        remaining_amount -= applied_amount
+      }
+    }
+    
+    # Обновление статуса платежа
+    if remaining_amount == 0 {
+      payment.status = Applied
+    } else {
+      payment.status = PartiallyApplied
+    }
+    
+    emit Event.PaymentApplied(payment.id, payment.payment_amount - remaining_amount)
+  }
+
+  action PerformCreditCheck(customer: Customer, requested_amount: Money) {
+    check = create_credit_check(customer, requested_amount)
+    
+    # Расчёт кредитного скоринга
+    score = calculate_credit_score(customer)
+    check.credit_score = score
+    
+    # Анализ рисков
+    risk_factors = analyze_risk_factors(customer)
+    check.risk_factors = risk_factors
+    
+    # Принятие решения
+    if score >= 700 && requested_amount <= customer.credit_limit {
+      check.decision = Approved
+      check.approved_amount = requested_amount
+    } else if score >= 500 {
+      check.decision = PartiallyApproved
+      check.approved_amount = min(requested_amount, customer.credit_limit * 0.5)
+    } else {
+      check.decision = Rejected
+      check.approved_amount = 0
+    }
+    
+    check.decision_reason = generate_decision_reason(check)
+    check.valid_until = today() + 30.days
+    
+    emit Event.CreditCheckCompleted(check.id, check.decision)
+  }
+
+  # UI Forms
+  form CustomerForm for Customer layout=2col {
+    group "Основная информация" {
+      customer_number, name, legal_name
+      tax_id, registration_number
+    }
+    
+    group "Адреса" collapsible {
+      legal_address, billing_address, shipping_address
+    }
+    
+    group "Контакты" collapsible {
+      primary_contact, billing_contact
+    }
+    
+    group "Настройки" {
+      customer_group, currency, payment_terms
+      credit_limit, credit_rating
+    }
+    
+    group "Выставление счетов" collapsible {
+      invoice_delivery_method, invoice_format
+      supports_einvoice
+    }
+    
+    group "Статус и контроль" {
+      status, credit_hold, kyc_status
+    }
+  }
+
+  form CustomerInvoiceForm for CustomerInvoice layout=1col {
+    group "Заголовок" {
+      customer, invoice_number
+      invoice_date, due_date, currency
+    }
+    
+    group "Суммы" {
+      subtotal, discount_amount, tax_amount, total_amount
+    }
+    
+    group "Строки счёта" {
+      lines # Табличная часть
+    }
+    
+    group "Отправка" collapsible {
+      sent_date, sent_method, einvoice_status
+    }
+  }
+
+  list CustomerList columns={customer_number,name,status,credit_limit,created_at}
+       filters={status,customer_group,currency}
+       sort=customer_number asc
+       page=50
+
+  list CustomerInvoiceList columns={invoice_number,customer.name,invoice_date,total_amount,status}
+       filters={status,customer,currency,invoice_date}
+       sort=invoice_date desc
+       page=25
+
+  list CustomerPaymentList columns={payment_number,customer.name,payment_date,payment_amount,status}
+       filters={status,payment_method,payment_date}
+       sort=payment_date desc
+       page=25
+} 

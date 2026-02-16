@@ -1,0 +1,197 @@
+module InventoryGovernance {
+  doc = "Inventory Governance & Compliance - управление и соответствие требованиям по запасам"
+
+  entity InventoryPolicy {
+    doc = "Политики управления запасами"
+    pk = id
+    
+    policy_name : Text(1..200, required)
+    policy_type : Enum[Storage,Movement,Counting,Expiry,HACCP,GxP] = Storage
+    
+    # Применимость
+    applies_to_items : Item[]
+    applies_to_categories : ItemCategory[]
+    applies_to_warehouses : Warehouse[]
+    
+    # Правила (YAML)
+    policy_rules : Text(max=10000, required)
+    
+    # Статус
+    is_active : Bool = true
+    effective_date : Date(required)
+    
+    created_at : DateTime(auto_create)
+    created_by : User(1)
+  }
+
+  entity InventoryAuditLog {
+    doc = "Журнал аудита складских операций"
+    pk = id
+    
+    # Операция
+    operation_type : Enum[StockMove,LocationChange,CountAdjustment,LotChange] = StockMove
+    object_type : Enum[Item,Location,LotNumber,SerialNumber] = Item
+    object_id : Text(max=100, required)
+    
+    # Пользователь
+    user : User(1)
+    session_id : Text(max=100)
+    ip_address : Text(max=45)
+    
+    # Изменения
+    old_values : Json
+    new_values : Json
+    
+    # Время
+    timestamp : DateTime(auto_create)
+    
+    # Хеш для целостности
+    record_hash : Text(max=256, required)
+    previous_hash : Text(max=256)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity HACCPRecord {
+    doc = "Записи HACCP контроля"
+    pk = id
+    
+    warehouse : Warehouse(1)
+    location : Location(0..1)
+    
+    # Тип контроля
+    control_type : Enum[Temperature,Humidity,Cleanliness,PestControl] = Temperature
+    
+    # Измерения
+    measured_value : Decimal(8,3, required)
+    target_min : Decimal(8,3)
+    target_max : Decimal(8,3)
+    within_limits : Bool(calc=measured_value >= target_min && measured_value <= target_max)
+    
+    # Время
+    measurement_time : DateTime(auto_create)
+    
+    # Ответственный
+    measured_by : User(1)
+    
+    # Корректирующие действия
+    corrective_action_required : Bool = false
+    corrective_action_taken : Text(max=1000)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity GS1Compliance {
+    doc = "Соответствие стандартам GS1"
+    pk = id
+    
+    item : Item(1)
+    
+    # GS1 коды
+    gtin : Code(max=14) # Global Trade Item Number
+    gln : Code(max=13) # Global Location Number
+    sscc : Code(max=18) # Serial Shipping Container Code
+    
+    # Статус соответствия
+    gtin_compliant : Bool = false
+    barcode_quality_grade : Enum[A,B,C,D,F] = C
+    
+    # Проверка
+    last_verified : Date
+    verified_by : User(0..1)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Действия
+  action LogInventoryOperation(operation: Enum[StockMove,CountAdjustment], object_type: Enum[Item,Location], object_id: Text, old_values: Json, new_values: Json) {
+    # Создание записи аудита
+    audit_log = create_inventory_audit_log(
+      operation: operation,
+      object_type: object_type,
+      object_id: object_id,
+      user: current_user(),
+      old_values: old_values,
+      new_values: new_values
+    )
+    
+    # Расчёт хеша для целостности
+    record_content = serialize_audit_record(audit_log)
+    audit_log.record_hash = calculate_sha256(record_content)
+    
+    # Хеш предыдущей записи для цепочки
+    previous_record = get_last_inventory_audit_record()
+    if previous_record {
+      audit_log.previous_hash = previous_record.record_hash
+    }
+    
+    emit Event.InventoryOperationLogged(audit_log.id, operation)
+  }
+
+  action RecordHACCPMeasurement(warehouse: Warehouse, control_type: Enum[Temperature,Humidity], measured_value: Decimal, target_min: Decimal, target_max: Decimal) {
+    record = create_haccp_record(warehouse, control_type, measured_value, target_min, target_max)
+    record.measured_by = current_user()
+    
+    # Проверка превышения лимитов
+    if !record.within_limits {
+      record.corrective_action_required = true
+      
+      # Уведомление ответственных
+      notify_haccp_team(record)
+      
+      # Блокировка локации если критическое нарушение
+      if control_type == Temperature && abs(measured_value - target_min) > 5 {
+        block_warehouse_locations(warehouse, "Temperature out of limits")
+      }
+    }
+    
+    emit Event.HACCPMeasurementRecorded(record.id, record.within_limits)
+  }
+
+  action ValidateGS1Compliance(item: Item) {
+    compliance = get_or_create_gs1_compliance(item)
+    
+    # Проверка GTIN
+    if item.primary_barcode && validate_gtin(item.primary_barcode.barcode_value) {
+      compliance.gtin = item.primary_barcode.barcode_value
+      compliance.gtin_compliant = true
+    }
+    
+    # Проверка качества штрих-кода
+    if item.primary_barcode {
+      compliance.barcode_quality_grade = assess_barcode_quality(item.primary_barcode)
+    }
+    
+    compliance.last_verified = today()
+    compliance.verified_by = current_user()
+    
+    emit Event.GS1ComplianceValidated(item.id, compliance.gtin_compliant)
+  }
+
+  # UI Forms
+  form InventoryPolicyForm for InventoryPolicy layout=2col {
+    group "Основная информация" {
+      policy_name, policy_type
+      effective_date
+    }
+    
+    group "Применимость" {
+      applies_to_items, applies_to_categories
+      applies_to_warehouses
+    }
+    
+    group "Правила (YAML)" {
+      policy_rules # Текстовое поле
+    }
+  }
+
+  list HACCPRecordList columns={warehouse.warehouse_name,control_type,measured_value,within_limits,measurement_time}
+       filters={warehouse,control_type,within_limits,measurement_time}
+       sort=measurement_time desc
+       page=100
+
+  list InventoryAuditLogList columns={operation_type,object_type,user.name,timestamp}
+       filters={operation_type,object_type,user,timestamp}
+       sort=timestamp desc
+       page=100
+} 

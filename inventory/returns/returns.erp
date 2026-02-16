@@ -1,0 +1,126 @@
+module ReturnsRMA {
+  doc = "Returns & RMA - возвраты и управление возвратными товарами"
+
+  entity ReturnMerchandiseAuth {
+    doc = "Разрешение на возврат товара (RMA)"
+    pk = id
+    
+    rma_number : Code(auto_seq="RMA-{YYYY}-{######}", unique, required)
+    original_order : SalesOrder(0..1)
+    customer : Customer(1)
+    
+    # Причина возврата
+    return_reason : Enum[Defective,WrongItem,CustomerChange,Damaged,Expired,Other] = Defective
+    return_description : Text(max=2000)
+    
+    # Статус
+    status : Enum[Requested,Approved,InTransit,Received,Inspected,Processed] = Requested
+    
+    # Сроки
+    requested_date : Date(auto_create)
+    approved_date : Date
+    expected_return_date : Date
+    actual_return_date : Date
+    
+    # Возвратная этикетка
+    return_label_generated : Bool = false
+    tracking_number : Text(max=100)
+    
+    # Строки возврата
+    lines : RMALine*
+    
+    created_at : DateTime(auto_create)
+    created_by : User(1)
+  }
+
+  entity RMALine {
+    doc = "Строка RMA"
+    pk = id
+    
+    rma : ReturnMerchandiseAuth(1, backref=lines, cascade)
+    item : Item(1)
+    
+    # Количества
+    requested_quantity : Decimal(15,6, min=0, required)
+    received_quantity : Decimal(15,6, min=0, default=0)
+    
+    # Оценка состояния
+    condition_assessment : Enum[New,Good,Damaged,Defective,Expired] = Good
+    
+    # Решение по возврату
+    disposition : Enum[Refund,Replace,Repair,Restock,Scrap] = Refund
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity ReturnInspection {
+    doc = "Инспекция возвращённого товара"
+    pk = id
+    
+    rma_line : RMALine(1)
+    inspector : User(1)
+    
+    # Результаты инспекции
+    actual_condition : Enum[New,Good,Damaged,Defective,Expired] = Good
+    can_be_restocked : Bool = false
+    
+    # Детали
+    inspection_notes : Text(max=2000)
+    photos : Attachment[]
+    
+    # Рекомендуемые действия
+    recommended_disposition : Enum[Refund,Replace,Repair,Restock,Scrap] = Refund
+    
+    inspection_date : DateTime(auto_create)
+  }
+
+  # Действия
+  action CreateRMA(customer: Customer, return_items: Json[], reason: Enum[Defective,WrongItem]) {
+    rma = create_rma(customer, reason)
+    
+    for item_data in return_items {
+      create_rma_line(rma, item_data.item, item_data.quantity)
+    }
+    
+    # Генерация возвратной этикетки
+    generate_return_label(rma)
+    
+    emit Event.RMACreated(rma.id, customer.id)
+  }
+
+  action ProcessReturnReceipt(rma: ReturnMerchandiseAuth, received_items: Json[]) {
+    rma.status = Received
+    rma.actual_return_date = today()
+    
+    for item_data in received_items {
+      rma_line = find_rma_line(rma, item_data.item)
+      rma_line.received_quantity = item_data.quantity
+      
+      # Создание инспекции
+      create_return_inspection(rma_line, item_data.condition)
+    }
+    
+    emit Event.ReturnReceived(rma.id, received_items.count())
+  }
+
+  # UI Forms
+  form ReturnMerchandiseAuthForm for ReturnMerchandiseAuth layout=2col {
+    group "Основная информация" {
+      rma_number, customer, original_order
+      return_reason, return_description
+    }
+    
+    group "Сроки" {
+      requested_date, expected_return_date
+    }
+    
+    group "Строки возврата" {
+      lines # Табличная часть
+    }
+  }
+
+  list ReturnMerchandiseAuthList columns={rma_number,customer.name,return_reason,status,requested_date}
+       filters={status,return_reason,customer}
+       sort=requested_date desc
+       page=25
+} 

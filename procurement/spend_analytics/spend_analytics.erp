@@ -1,0 +1,219 @@
+module SpendAnalyticsSavings {
+  doc = "Spend Analytics & Savings Tracker - аналитика расходов и отслеживание экономии"
+
+  entity SpendAnalysisReport {
+    doc = "Отчёт анализа расходов"
+    pk = id
+    
+    report_name : Text(1..200, required)
+    report_type : Enum[SpendByCategory,SupplierConcentration,SavingsVsHistorical,CycleTimeMetrics,ContractUtilization] = SpendByCategory
+    
+    # Период
+    period_from : Date(required)
+    period_to : Date(required)
+    
+    # Фильтры
+    categories : ProcurementCategory[]
+    vendors : Vendor[]
+    cost_centers : Segment[]
+    
+    # Результаты
+    report_data : Json
+    total_spend : Money(default=0)
+    savings_achieved : Money(default=0)
+    
+    # Статус
+    status : Enum[Running,Completed,Failed] = Running
+    
+    created_at : DateTime(auto_create)
+    created_by : User(1)
+  }
+
+  entity SpendByCategory {
+    doc = "Расходы по категориям"
+    pk = id
+    
+    category : ProcurementCategory(1)
+    period_date : Date(required)
+    
+    # Метрики
+    total_spend : Money(default=0)
+    budget_allocated : Money(default=0)
+    budget_utilized_percentage : Decimal(5,2, calc=total_spend / budget_allocated * 100)
+    
+    # Количество
+    po_count : Int(default=0)
+    vendor_count : Int(default=0)
+    
+    # Сравнение с предыдущим периодом
+    previous_period_spend : Money(default=0)
+    spend_change_percentage : Decimal(5,2, calc=(total_spend - previous_period_spend) / previous_period_spend * 100)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity SupplierConcentration {
+    doc = "Концентрация поставщиков"
+    pk = id
+    
+    vendor : Vendor(1)
+    period_date : Date(required)
+    
+    # Метрики
+    total_spend : Money(default=0)
+    percentage_of_total : Decimal(5,2, default=0)
+    po_count : Int(default=0)
+    
+    # Ранжирование
+    spend_rank : Int(min=1)
+    is_top_10 : Bool(calc=spend_rank <= 10)
+    
+    # Риски
+    dependency_risk : Enum[Low,Medium,High] = Low
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity SavingsTracker {
+    doc = "Отслеживание экономии"
+    pk = id
+    
+    # Источник экономии
+    source_type : Enum[RFQNegotiation,ContractRenewal,VolumeDiscount,ProcessImprovement,Substitution] = RFQNegotiation
+    source_document_type : Enum[RFQ,PurchaseOrder,Contract]
+    source_document_id : Text(max=100)
+    
+    # Категория
+    category : ProcurementCategory(1)
+    vendor : Vendor(0..1)
+    
+    # Экономия
+    baseline_price : Money(required, min=0)
+    achieved_price : Money(required, min=0)
+    savings_amount : Money(calc=baseline_price - achieved_price)
+    savings_percentage : Decimal(5,2, calc=savings_amount / baseline_price * 100)
+    
+    # Период
+    savings_date : Date(required, default=today())
+    annualized_savings : Money(calc=calculate_annualized_savings())
+    
+    # Статус
+    status : Enum[Projected,Realized,Validated] = Projected
+    validation_date : Date
+    validated_by : User(0..1)
+    
+    # Описание
+    description : Text(max=1000)
+    
+    created_at : DateTime(auto_create)
+    created_by : User(1)
+  }
+
+  entity CycleTimeMetrics {
+    doc = "Метрики времени цикла"
+    pk = id
+    
+    period_date : Date(required)
+    
+    # PR to PO
+    avg_pr_to_po_days : Decimal(6,2, default=0)
+    median_pr_to_po_days : Decimal(6,2, default=0)
+    
+    # PO to GRN
+    avg_po_to_grn_days : Decimal(6,2, default=0)
+    median_po_to_grn_days : Decimal(6,2, default=0)
+    
+    # Invoice to Payment
+    avg_invoice_to_payment_days : Decimal(6,2, default=0)
+    median_invoice_to_payment_days : Decimal(6,2, default=0)
+    
+    # Общий цикл
+    avg_total_cycle_days : Decimal(6,2, default=0)
+    
+    # Количество транзакций
+    total_transactions : Int(default=0)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Действия
+  action GenerateSpendAnalysis(report_type: Enum[SpendByCategory,SupplierConcentration], period_from: Date, period_to: Date) {
+    report = create_spend_analysis_report(report_type, period_from, period_to)
+    
+    if report_type == SpendByCategory {
+      data = calculate_spend_by_category(period_from, period_to)
+      report.report_data = serialize_category_data(data)
+    } else if report_type == SupplierConcentration {
+      data = calculate_supplier_concentration(period_from, period_to)
+      report.report_data = serialize_concentration_data(data)
+    }
+    
+    report.status = Completed
+    
+    emit Event.SpendAnalysisGenerated(report.id, report_type)
+  }
+
+  action RecordSavings(source_type: Enum[RFQNegotiation,ContractRenewal], baseline_price: Money, achieved_price: Money, category: ProcurementCategory, description: Text) {
+    savings = create_savings_record(source_type, baseline_price, achieved_price, category, description)
+    savings.created_by = current_user()
+    
+    # Валидация если экономия значительная
+    if savings.savings_amount > get_savings_validation_threshold() {
+      savings.status = Projected
+      assign_for_validation(savings)
+    } else {
+      savings.status = Realized
+    }
+    
+    emit Event.SavingsRecorded(savings.id, savings.savings_amount)
+  }
+
+  action ValidateSavings(savings: SavingsTracker, validator: User) when savings.status == Projected {
+    savings.status = Validated
+    savings.validation_date = today()
+    savings.validated_by = validator
+    
+    emit Event.SavingsValidated(savings.id, savings.savings_amount)
+  }
+
+  # UI Forms
+  form SpendAnalysisReportForm for SpendAnalysisReport layout=2col {
+    group "Основная информация" {
+      report_name, report_type
+    }
+    
+    group "Период" {
+      period_from, period_to
+    }
+    
+    group "Фильтры" {
+      categories, vendors, cost_centers
+    }
+  }
+
+  form SavingsTrackerForm for SavingsTracker layout=2col {
+    group "Источник экономии" {
+      source_type, category, vendor
+      description
+    }
+    
+    group "Экономия" {
+      baseline_price, achieved_price
+      savings_amount, savings_percentage
+    }
+    
+    group "Статус" {
+      status, validation_date, validated_by
+    }
+  }
+
+  list SpendAnalysisReportList columns={report_name,report_type,period_from,period_to,total_spend,status}
+       filters={report_type,status,created_by}
+       sort=created_at desc
+       page=25
+
+  list SavingsTrackerList columns={source_type,category.category_name,savings_amount,savings_percentage,status}
+       filters={source_type,status,category,savings_date}
+       sort=savings_date desc
+       page=25
+} 

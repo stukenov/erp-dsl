@@ -1,0 +1,229 @@
+module AccountContact360 {
+  doc = "Account & Contact 360° - полное представление клиентов и контактов"
+
+  # Org Hierarchy
+  entity AccountRelationship {
+    doc = "Связи между организациями"
+    pk = id
+    
+    parent_account : Account(1)
+    child_account : Account(1)
+    relationship_type : Enum[Parent,Subsidiary,Branch,Partner,Competitor,Vendor,Customer] = Subsidiary
+    ownership_percentage : Decimal(5,2, min=0, max=100)
+    
+    is_active : Bool = true
+    created_at : DateTime(auto_create)
+  }
+
+  # Interaction Timeline  
+  entity InteractionRecord {
+    doc = "Записи всех взаимодействий"
+    pk = id
+    
+    account : Account(0..1)
+    person : Person(0..1)
+    
+    interaction_type : Enum[Call,Email,Meeting,Support,Website,Social,Purchase] = Call
+    interaction_source : Enum[Phone,Email,Chat,Social,Website,API,Import] = Phone
+    
+    subject : Text(1..500, required)
+    content : Text(max=10000)
+    
+    interaction_date : DateTime(required)
+    duration_minutes : Int(min=0)
+    
+    # Участники
+    internal_participants : User[]
+    external_participants : Text[] # Email адреса внешних участников
+    
+    # Результат
+    sentiment : Enum[Positive,Neutral,Negative] = Neutral
+    outcome : Text(max=1000)
+    
+    # Интеграции
+    external_id : Text(max=200) # ID во внешней системе
+    source_system : Text(max=100)
+    
+    created_at : DateTime(auto_create)
+    created_by : User(1)
+  }
+
+  # Asset/Contract Locker
+  entity AccountAsset {
+    doc = "Активы клиента"
+    pk = id
+    
+    account : Account(1)
+    
+    asset_name : Text(1..200, required)
+    asset_type : Enum[Software,Hardware,Service,License,Subscription] = Software
+    
+    # Финансы
+    purchase_date : Date
+    purchase_amount : Money(min=0)
+    annual_value : Money(min=0)
+    
+    # Статус
+    status : Enum[Active,Inactive,Expired,Cancelled] = Active
+    
+    # Сроки
+    start_date : Date
+    end_date : Date
+    renewal_date : Date
+    
+    # Ответственные
+    account_manager : User(1)
+    technical_contact : Person(0..1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity Contract {
+    doc = "Контракты с клиентами"
+    pk = id
+    
+    account : Account(1)
+    
+    contract_number : Code(auto_seq="CNT-{YYYY}-{####}")
+    contract_name : Text(1..200, required)
+    contract_type : Enum[Sales,Service,Subscription,Partnership,NDA] = Sales
+    
+    # Суммы
+    contract_value : Money(required, min=0)
+    currency : Currency(1)
+    
+    # Даты
+    start_date : Date(required)
+    end_date : Date(required)
+    signature_date : Date
+    
+    # Продление
+    auto_renewal : Bool = false
+    renewal_term_months : Int(min=1, max=60, default=12)
+    renewal_notice_days : Int(min=30, max=365, default=90)
+    
+    # Статус
+    status : Enum[Draft,Negotiation,Signed,Active,Expired,Terminated] = Draft
+    
+    # Документы
+    contract_file : Attachment(0..1)
+    signed_contract : Attachment(0..1)
+    
+    # Ответственные
+    owner : User(1)
+    legal_reviewer : User(0..1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Health Score
+  entity AccountHealthScore {
+    doc = "Показатель здоровья клиента"
+    pk = id
+    
+    account : Account(1)
+    
+    # Общий скор
+    overall_score : Int(min=0, max=100, required)
+    
+    # Компоненты скора
+    engagement_score : Int(min=0, max=100)
+    product_usage_score : Int(min=0, max=100)
+    support_score : Int(min=0, max=100)
+    financial_score : Int(min=0, max=100)
+    relationship_score : Int(min=0, max=100)
+    
+    # Риски
+    churn_risk : Enum[Low,Medium,High,Critical] = Low
+    expansion_opportunity : Enum[Low,Medium,High] = Medium
+    
+    # Метрики
+    last_login_date : Date
+    support_tickets_count : Int(default=0)
+    nps_score : Int(min=-100, max=100)
+    
+    # Расчёт
+    calculated_date : Date(required, default=today())
+    calculation_method : Enum[Manual,Automated,ML] = Automated
+    
+    # Действия
+    recommended_actions : Text[]
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Действия
+  action CalculateHealthScore(account: Account) {
+    score = create_health_score(account)
+    
+    # Расчёт компонентов
+    score.engagement_score = calculate_engagement_score(account)
+    score.product_usage_score = calculate_usage_score(account)
+    score.support_score = calculate_support_score(account)
+    score.financial_score = calculate_financial_score(account)
+    score.relationship_score = calculate_relationship_score(account)
+    
+    # Общий скор (взвешенная сумма)
+    score.overall_score = (
+      score.engagement_score * 0.25 +
+      score.product_usage_score * 0.30 +
+      score.support_score * 0.15 +
+      score.financial_score * 0.20 +
+      score.relationship_score * 0.10
+    )
+    
+    # Определение рисков
+    if score.overall_score < 30 {
+      score.churn_risk = Critical
+    } else if score.overall_score < 50 {
+      score.churn_risk = High
+    } else if score.overall_score < 70 {
+      score.churn_risk = Medium
+    } else {
+      score.churn_risk = Low
+    }
+    
+    emit Event.HealthScoreCalculated(account.id, score.overall_score)
+  }
+
+  # UI Forms
+  form AccountRelationshipForm for AccountRelationship layout=2col {
+    group "Основная информация" {
+      parent_account, child_account
+      relationship_type, ownership_percentage
+    }
+  }
+
+  form ContractForm for Contract layout=2col {
+    group "Основная информация" {
+      contract_name, contract_type
+      account, contract_value, currency
+    }
+    
+    group "Сроки" {
+      start_date, end_date, signature_date
+    }
+    
+    group "Продление" {
+      auto_renewal, renewal_term_months
+      renewal_notice_days
+    }
+    
+    group "Документы" {
+      contract_file, signed_contract
+    }
+  }
+
+  list InteractionRecordList columns={interaction_type,subject,account.account_name,interaction_date,created_by.name}
+       filters={interaction_type,account,interaction_date,sentiment}
+       sort=interaction_date desc
+       page=50
+
+  list ContractList columns={contract_number,contract_name,account.account_name,contract_value,end_date,status}
+       filters={status,contract_type,account,end_date}
+       sort=end_date asc
+       page=25
+} 

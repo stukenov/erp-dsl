@@ -1,0 +1,779 @@
+module GovernanceRiskCompliance {
+  doc = "Governance, Risk & Compliance - управление, риски и соответствие требованиям"
+
+  # SoD Matrix & Role Templates
+  entity Role {
+    doc = "Роли пользователей в системе"
+    pk = id
+    
+    # Основные данные
+    role_code : Code(max=50, unique, required)
+    role_name : Text(1..200, required, i18n)
+    description : Text(max=1000, i18n)
+    
+    # Тип роли
+    role_type : Enum[System,Business,Technical,Audit] = Business
+    role_category : Enum[Financial,Operational,Management,IT,Audit] = Financial
+    
+    # Иерархия ролей
+    parent_role : Role(0..1)
+    level : Int(min=1, max=10, default=1)
+    
+    # Шаблон роли
+    is_template : Bool = false
+    template_source : Enum[SOX,IFRS,Custom,Industry] = Custom
+    
+    # Права доступа
+    permissions : Permission*
+    
+    # Настройки
+    is_active : Bool = true
+    is_system : Bool = false # Системная роль (нельзя удалить)
+    max_users : Int(min=0) # Максимальное количество пользователей
+    
+    # Временные ограничения
+    valid_from : Date
+    valid_to : Date
+    
+    # Аудит
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity Permission {
+    doc = "Разрешения для ролей"
+    pk = id
+    
+    role : Role(1, backref=permissions, cascade)
+    
+    # Объект доступа
+    object_type : Enum[Entity,Report,Action,UI,API] = Entity
+    object_name : Text(1..100, required) # Имя сущности, отчёта, действия
+    
+    # Права CRUD
+    can_create : Bool = false
+    can_read : Bool = false
+    can_update : Bool = false
+    can_delete : Bool = false
+    can_execute : Bool = false # Для действий
+    
+    # Ограничения по полям
+    restricted_fields : Text[] # Поля, к которым нет доступа
+    readonly_fields : Text[] # Поля только для чтения
+    
+    # Фильтры данных
+    data_filter : Json # Фильтр для ограничения доступа к данным
+    
+    # Дополнительные условия
+    conditions : Text(max=1000) # Условия доступа в виде формулы
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity SoDMatrix {
+    doc = "Матрица разделения обязанностей (Segregation of Duties)"
+    pk = id
+    
+    company : Company(1)
+    
+    # Основные данные
+    matrix_name : Text(1..200, required)
+    description : Text(max=1000)
+    version : Text(max=20, default="1.0")
+    
+    # Стандарт соответствия
+    compliance_standard : Enum[SOX,IFRS,COSO,Custom] = SOX
+    
+    # Статус
+    status : Enum[Draft,Active,Archived] = Draft
+    effective_date : Date(required)
+    
+    # Правила разделения
+    rules : SoDRule*
+    
+    # Аудит
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    approved_by : User(0..1)
+  }
+
+  entity SoDRule {
+    doc = "Правило разделения обязанностей"
+    pk = id
+    
+    matrix : SoDMatrix(1, backref=rules, cascade)
+    
+    # Основные данные
+    rule_name : Text(1..200, required)
+    rule_description : Text(max=1000, required)
+    
+    # Тип правила
+    rule_type : Enum[RoleConflict,UserLimit,ApprovalRequired,TimeRestriction] = RoleConflict
+    
+    # Конфликтующие роли/действия
+    conflicting_roles : Role[]
+    conflicting_actions : Text[] # Действия, которые нельзя выполнять одному пользователю
+    
+    # Параметры правила
+    max_users_per_role : Int(min=1)
+    approval_required : Bool = false
+    required_approver_role : Role(0..1)
+    
+    # Исключения
+    exceptions_allowed : Bool = false
+    exception_approval_required : Bool = true
+    exception_approver_role : Role(0..1)
+    
+    # Приоритет и серьёзность
+    priority : Enum[Low,Medium,High,Critical] = Medium
+    risk_level : Enum[Low,Medium,High] = Medium
+    
+    # Статус
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity SoDViolation {
+    doc = "Нарушения разделения обязанностей"
+    pk = id
+    
+    rule : SoDRule(1)
+    company : Company(1)
+    
+    # Детали нарушения
+    violation_type : Enum[RoleConflict,UnauthorizedAccess,MissingApproval,TimeViolation] = RoleConflict
+    violation_description : Text(1..1000, required)
+    
+    # Участники
+    involved_users : User[]
+    involved_roles : Role[]
+    
+    # Контекст нарушения
+    violation_date : DateTime(required)
+    business_process : Text(max=200)
+    transaction_reference : Text(max=100)
+    
+    # Статус
+    status : Enum[Open,InReview,Resolved,Waived,False Positive] = Open
+    
+    # Разрешение
+    resolution_date : DateTime
+    resolution_notes : Text(max=2000)
+    resolved_by : User(0..1)
+    waiver_reason : Text(max=1000)
+    waiver_approved_by : User(0..1)
+    
+    # Риск
+    risk_assessment : Enum[Low,Medium,High,Critical] = Medium
+    business_impact : Text(max=1000)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # GDPR/PDPL Compliance
+  entity DataSubject {
+    doc = "Субъекты персональных данных"
+    pk = id
+    
+    # Идентификация субъекта
+    subject_type : Enum[Customer,Employee,Vendor,Contact,Other] = Customer
+    subject_id : Text(max=100, required) # ID в соответствующей системе
+    
+    # Контактные данные
+    email : Email
+    phone : Phone
+    
+    # Согласия на обработку
+    consents : DataConsent*
+    
+    # Запросы субъекта
+    requests : DataSubjectRequest*
+    
+    # Статус
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity DataConsent {
+    doc = "Согласия на обработку персональных данных"
+    pk = id
+    
+    subject : DataSubject(1, backref=consents, cascade)
+    
+    # Тип согласия
+    consent_type : Enum[Processing,Marketing,Profiling,Transfer,Storage] = Processing
+    purpose : Text(1..500, required) # Цель обработки
+    
+    # Статус согласия
+    status : Enum[Given,Withdrawn,Expired] = Given
+    
+    # Даты
+    given_date : DateTime(required)
+    withdrawal_date : DateTime
+    expiry_date : DateTime
+    
+    # Способ получения согласия
+    consent_method : Enum[Online,Paper,Phone,Email,Verbal] = Online
+    evidence : Text(max=1000) # Доказательства получения согласия
+    
+    # Правовые основания
+    legal_basis : Enum[Consent,Contract,LegalObligation,VitalInterests,PublicTask,LegitimateInterests] = Consent
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity DataSubjectRequest {
+    doc = "Запросы субъектов данных (GDPR/PDPL)"
+    pk = id
+    
+    subject : DataSubject(1, backref=requests, cascade)
+    
+    # Тип запроса
+    request_type : Enum[Access,Rectification,Erasure,Portability,Restriction,Objection] = Access
+    request_description : Text(max=2000, required)
+    
+    # Статус обработки
+    status : Enum[Received,InProgress,Completed,Rejected,Partially Completed] = Received
+    
+    # Даты
+    received_date : DateTime(auto_create)
+    due_date : DateTime(calc=received_date + 30.days) # 30 дней по GDPR
+    completed_date : DateTime
+    
+    # Обработка
+    assigned_to : User(0..1)
+    processing_notes : Text(max=2000)
+    
+    # Результат
+    response_provided : Bool = false
+    response_method : Enum[Email,Post,Portal,InPerson] = Email
+    response_content : Text(max=5000)
+    
+    # Отклонение
+    rejection_reason : Text(max=1000)
+    legal_justification : Text(max=2000)
+    
+    # Приложения
+    attachments : Attachment[]
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity PersonalDataInventory {
+    doc = "Реестр персональных данных"
+    pk = id
+    
+    company : Company(1)
+    
+    # Категория данных
+    data_category : Text(1..200, required) # Имена, адреса, финансовые данные
+    data_description : Text(max=1000, required)
+    
+    # Источник данных
+    data_source : Enum[Customer,Employee,Vendor,Public,ThirdParty] = Customer
+    collection_method : Enum[Online,Paper,Phone,Email,Import,API] = Online
+    
+    # Хранение
+    storage_location : Text(1..200, required) # База данных, файловая система
+    retention_period : Text(max=100) # Срок хранения
+    
+    # Обработка
+    processing_purposes : Text[]
+    legal_basis : Enum[Consent,Contract,LegalObligation,VitalInterests,PublicTask,LegitimateInterests][]
+    
+    # Передача данных
+    data_transfers : Bool = false
+    transfer_destinations : Text[]
+    transfer_safeguards : Text(max=1000)
+    
+    # Безопасность
+    security_measures : Text[]
+    access_controls : Text(max=1000)
+    
+    # Риски
+    privacy_risks : Text[]
+    risk_mitigation : Text(max=2000)
+    
+    # Статус
+    is_active : Bool = true
+    last_reviewed : Date
+    next_review : Date(calc=last_reviewed + 365.days)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  # IFRS/Tax Pack
+  entity TaxConfiguration {
+    doc = "Налоговые настройки"
+    pk = id
+    
+    company : Company(1)
+    
+    # Юрисдикция
+    country_code : Code(2, required) # KZ, RU, US
+    tax_jurisdiction : Text(1..200, required)
+    
+    # Налоговый год
+    tax_year_start : Date(required)
+    tax_year_end : Date(required)
+    
+    # Основные налоги
+    income_tax_rate : Decimal(5,2, min=0, max=100) # Налог на прибыль
+    vat_rate : Decimal(5,2, min=0, max=100) # НДС/VAT
+    withholding_tax_rate : Decimal(5,2, min=0, max=100) # Подоходный налог
+    
+    # Настройки НДС
+    vat_registration_number : Text(max=50)
+    vat_reporting_frequency : Enum[Monthly,Quarterly] = Monthly
+    
+    # Счета для налогов
+    income_tax_payable_account : Account(1)
+    vat_payable_account : Account(1)
+    vat_receivable_account : Account(1)
+    withholding_tax_account : Account(1)
+    
+    # Отложенные налоги
+    deferred_tax_asset_account : Account(1)
+    deferred_tax_liability_account : Account(1)
+    
+    # Статус
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity TaxCode {
+    doc = "Налоговые коды"
+    pk = id
+    
+    company : Company(1)
+    
+    # Основные данные
+    tax_code : Code(max=20, unique, required)
+    tax_name : Text(1..200, required, i18n)
+    description : Text(max=500, i18n)
+    
+    # Тип налога
+    tax_type : Enum[VAT,Income,Withholding,Sales,Excise,Other] = VAT
+    
+    # Ставка налога
+    tax_rate : Decimal(5,2, required, min=0, max=100)
+    is_inclusive : Bool = false # Включён в цену
+    
+    # Счета
+    tax_account : Account(1) # Счёт для начисления налога
+    
+    # Применимость
+    applies_to : Enum[Sales,Purchases,Both] = Both
+    
+    # Статус
+    is_active : Bool = true
+    effective_from : Date(required)
+    effective_to : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity TaxReturn {
+    doc = "Налоговые декларации"
+    pk = id
+    
+    company : Company(1)
+    configuration : TaxConfiguration(1)
+    
+    # Основные данные
+    return_number : Code(auto_seq="TR-{YYYY}-{####}")
+    tax_type : Enum[Income,VAT,Withholding,Social,Other] = Income
+    
+    # Период
+    reporting_period : Enum[Month,Quarter,Year] = Quarter
+    period_year : Int(min=2020, max=2050, required)
+    period_number : Int(min=1, max=12, required)
+    
+    # Даты
+    period_from : Date(required)
+    period_to : Date(required)
+    due_date : Date(required)
+    
+    # Суммы
+    tax_base : Money(required, min=0) # Налогооблагаемая база
+    calculated_tax : Money(required, min=0) # Начисленный налог
+    paid_tax : Money(min=0, default=0) # Уплаченный налог
+    tax_to_pay : Money(calc=calculated_tax - paid_tax) # К доплате
+    
+    # Статус
+    status : Enum[Draft,Calculated,Filed,Paid,Overdue] = Draft
+    
+    # Подача
+    filing_method : Enum[Electronic,Paper,Online] = Electronic
+    filed_date : DateTime
+    confirmation_number : Text(max=100)
+    
+    # Строки декларации
+    lines : TaxReturnLine*
+    
+    # Файлы
+    return_file : Attachment(0..1) # Файл декларации
+    supporting_documents : Attachment[]
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity TaxReturnLine {
+    doc = "Строки налоговой декларации"
+    pk = id
+    
+    tax_return : TaxReturn(1, backref=lines, cascade)
+    
+    # Позиция в декларации
+    line_code : Text(max=20, required) # Код строки в декларации
+    line_description : Text(1..500, required)
+    
+    # Значение
+    line_amount : Money(required)
+    
+    # Источник данных
+    source_account : Account(0..1)
+    calculation_formula : Text(max=1000)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity DeferredTax {
+    doc = "Отложенные налоги"
+    pk = id
+    
+    company : Company(1)
+    
+    # Период расчёта
+    calculation_date : Date(required, default=today())
+    period : FiscalPeriod(1)
+    
+    # Временная разница
+    temporary_difference : Money(required) # Временная разница
+    tax_rate : Decimal(5,2, required, min=0, max=100)
+    
+    # Тип разницы
+    difference_type : Enum[Deductible,Taxable] = Deductible
+    
+    # Отложенный налог
+    deferred_tax_amount : Money(calc=temporary_difference * tax_rate / 100)
+    
+    # Источник разницы
+    source_description : Text(1..500, required)
+    source_account : Account(0..1)
+    
+    # Ожидаемое восстановление
+    expected_reversal_period : Enum[Year1,Year2,Year3,Beyond] = Year1
+    
+    # Проводка
+    journal_entry : JournalEntry(0..1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  # Audit Log Vault (WORM Storage)
+  entity AuditLogVault {
+    doc = "Хранилище журналов аудита (WORM - Write Once Read Many)"
+    pk = id
+    
+    # Основные данные
+    vault_name : Text(1..200, required)
+    description : Text(max=500)
+    
+    # Настройки хранения
+    retention_period_years : Int(min=1, max=50, default=7)
+    storage_location : Text(max=500, required)
+    
+    # Шифрование
+    encryption_enabled : Bool = true
+    encryption_algorithm : Enum[AES256,RSA,ECC] = AES256
+    
+    # Контроль целостности
+    hash_algorithm : Enum[SHA256,SHA512,MD5] = SHA256
+    hash_chain_enabled : Bool = true # Цепочка хешей для защиты от изменений
+    
+    # Статус
+    is_active : Bool = true
+    
+    # Записи в хранилище
+    records : AuditLogRecord*
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity AuditLogRecord {
+    doc = "Запись в журнале аудита"
+    pk = id
+    
+    vault : AuditLogVault(1, backref=records, cascade)
+    
+    # Основные данные
+    record_type : Enum[Transaction,Access,Configuration,Error,Security] = Transaction
+    event_timestamp : DateTime(required)
+    
+    # Пользователь и сессия
+    user : User(0..1)
+    session_id : Text(max=100)
+    ip_address : Text(max=45)
+    user_agent : Text(max=500)
+    
+    # Объект и операция
+    object_type : Text(max=100, required)
+    object_id : Text(max=100, required)
+    operation : Text(max=100, required)
+    
+    # Данные события
+    event_data : Json(required)
+    old_values : Json
+    new_values : Json
+    
+    # Результат
+    success : Bool = true
+    error_message : Text(max=1000)
+    
+    # Контроль целостности
+    record_hash : Text(max=256, required) # Хеш записи
+    previous_hash : Text(max=256) # Хеш предыдущей записи (для цепочки)
+    
+    # Метаданные
+    business_context : Text(max=500)
+    risk_level : Enum[Low,Medium,High] = Low
+    
+    # WORM защита
+    is_immutable : Bool = true # Запись нельзя изменить
+    retention_until : Date(calc=event_timestamp.date + vault.retention_period_years.years)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Действия модуля GRC
+  action AssignRoleToUser(user: User, role: Role) {
+    # Проверка SoD правил
+    existing_roles = get_user_roles(user)
+    
+    for existing_role in existing_roles {
+      violations = check_sod_conflicts(existing_role, role)
+      
+      if violations.any() {
+        for violation in violations {
+          create_sod_violation(violation, user, [existing_role, role])
+        }
+        
+        if !violations.all(rule => rule.exceptions_allowed) {
+          throw "Role assignment violates SoD rules"
+        }
+      }
+    }
+    
+    # Проверка лимитов пользователей для роли
+    current_users = count_users_with_role(role)
+    if role.max_users && current_users >= role.max_users {
+      throw "Maximum users limit reached for role"
+    }
+    
+    # Назначение роли
+    assign_role(user, role)
+    
+    # Логирование в аудит
+    log_audit_event("RoleAssigned", user.id, {"role": role.role_code})
+    
+    emit Event.RoleAssigned(user.id, role.id)
+  }
+
+  action ProcessDataSubjectRequest(request: DataSubjectRequest) when request.status == Received {
+    request.status = InProgress
+    
+    if request.request_type == Access {
+      # Сбор всех персональных данных субъекта
+      personal_data = collect_personal_data(request.subject)
+      
+      # Формирование ответа
+      response = format_data_access_response(personal_data)
+      request.response_content = response
+      
+    } else if request.request_type == Erasure {
+      # Удаление или анонимизация данных
+      erasure_result = erase_personal_data(request.subject)
+      request.response_content = format_erasure_response(erasure_result)
+      
+    } else if request.request_type == Rectification {
+      # Исправление неточных данных
+      # Требует дополнительной информации от субъекта
+      request.processing_notes = "Awaiting corrected data from subject"
+      return
+    }
+    
+    request.status = Completed
+    request.completed_date = now()
+    request.response_provided = true
+    
+    # Отправка ответа субъекту
+    send_response_to_subject(request)
+    
+    emit Event.DataSubjectRequestCompleted(request.id, request.request_type)
+  }
+
+  action CalculateTaxReturn(company: Company, tax_type: Enum[Income,VAT], period_from: Date, period_to: Date) {
+    # Создание налоговой декларации
+    tax_return = create_tax_return(company, tax_type, period_from, period_to)
+    
+    if tax_type == Income {
+      # Расчёт налога на прибыль
+      revenue = calculate_total_revenue(company, period_from, period_to)
+      expenses = calculate_deductible_expenses(company, period_from, period_to)
+      tax_base = revenue - expenses
+      
+      configuration = get_tax_configuration(company)
+      calculated_tax = tax_base * configuration.income_tax_rate / 100
+      
+      tax_return.tax_base = tax_base
+      tax_return.calculated_tax = calculated_tax
+      
+      # Создание строк декларации
+      create_tax_return_line(tax_return, "010", "Доходы", revenue)
+      create_tax_return_line(tax_return, "020", "Расходы", expenses)
+      create_tax_return_line(tax_return, "030", "Налогооблагаемая прибыль", tax_base)
+      create_tax_return_line(tax_return, "040", "Налог к доплате", calculated_tax)
+      
+    } else if tax_type == VAT {
+      # Расчёт НДС
+      vat_on_sales = calculate_vat_on_sales(company, period_from, period_to)
+      vat_on_purchases = calculate_vat_on_purchases(company, period_from, period_to)
+      vat_to_pay = vat_on_sales - vat_on_purchases
+      
+      tax_return.calculated_tax = vat_to_pay
+      
+      create_tax_return_line(tax_return, "100", "НДС с реализации", vat_on_sales)
+      create_tax_return_line(tax_return, "110", "НДС к зачёту", vat_on_purchases)
+      create_tax_return_line(tax_return, "120", "НДС к доплате", vat_to_pay)
+    }
+    
+    tax_return.status = Calculated
+    
+    emit Event.TaxReturnCalculated(tax_return.id, tax_type)
+  }
+
+  action CalculateDeferredTax(company: Company, period: FiscalPeriod) {
+    # Получение временных разниц
+    temporary_differences = identify_temporary_differences(company, period)
+    
+    configuration = get_tax_configuration(company)
+    
+    for difference in temporary_differences {
+      deferred_tax = create_deferred_tax_entry(company, period, difference)
+      
+      # Создание проводки
+      if difference.type == Deductible {
+        # Отложенный налоговый актив
+        entry = create_journal_entry(
+          debit_account: configuration.deferred_tax_asset_account,
+          credit_account: get_income_tax_expense_account(),
+          amount: deferred_tax.deferred_tax_amount
+        )
+      } else {
+        # Отложенное налоговое обязательство
+        entry = create_journal_entry(
+          debit_account: get_income_tax_expense_account(),
+          credit_account: configuration.deferred_tax_liability_account,
+          amount: deferred_tax.deferred_tax_amount
+        )
+      }
+      
+      deferred_tax.journal_entry = entry
+      PostJournalEntry(entry)
+    }
+    
+    emit Event.DeferredTaxCalculated(company.id, period.id)
+  }
+
+  action WriteAuditLog(vault: AuditLogVault, event_type: Text, object_type: Text, object_id: Text, event_data: Json) {
+    # Создание записи аудита
+    record = create_audit_log_record(vault, event_type, object_type, object_id, event_data)
+    
+    # Расчёт хеша записи
+    record_content = serialize_record_for_hash(record)
+    record.record_hash = calculate_hash(record_content, vault.hash_algorithm)
+    
+    # Хеш предыдущей записи для цепочки
+    if vault.hash_chain_enabled {
+      previous_record = get_last_record(vault)
+      if previous_record {
+        record.previous_hash = previous_record.record_hash
+      }
+    }
+    
+    # Шифрование данных если включено
+    if vault.encryption_enabled {
+      record.event_data = encrypt_data(record.event_data, vault.encryption_algorithm)
+    }
+    
+    # Запись в WORM хранилище
+    write_to_worm_storage(record)
+    
+    emit Event.AuditLogWritten(record.id, vault.id)
+  }
+
+  # UI Forms
+  form RoleForm for Role layout=2col {
+    group "Основная информация" {
+      role_code, role_name, description
+      role_type, role_category
+    }
+    
+    group "Иерархия и настройки" {
+      parent_role, is_template, max_users
+      valid_from, valid_to
+    }
+    
+    group "Разрешения" {
+      permissions # Табличная часть
+    }
+  }
+
+  form SoDMatrixForm for SoDMatrix layout=1col {
+    group "Основная информация" {
+      matrix_name, description, version
+      compliance_standard, effective_date
+    }
+    
+    group "Правила разделения обязанностей" {
+      rules # Табличная часть
+    }
+  }
+
+  list SoDViolationList columns={rule.rule_name,violation_type,violation_date,status,risk_assessment}
+       filters={status,violation_type,risk_assessment,violation_date}
+       sort=violation_date desc
+       page=25
+
+  list DataSubjectRequestList columns={subject.email,request_type,received_date,due_date,status}
+       filters={request_type,status,received_date}
+       sort=received_date desc
+       page=25
+
+  list TaxReturnList columns={return_number,tax_type,period_from,period_to,calculated_tax,status}
+       filters={tax_type,status,period_year}
+       sort=period_from desc
+       page=25
+} 

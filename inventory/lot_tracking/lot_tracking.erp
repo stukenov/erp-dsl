@@ -1,0 +1,98 @@
+module LotSerialTracking {
+  doc = "Lot & Serial Tracking - отслеживание партий и серийных номеров"
+
+  entity LotNumber {
+    doc = "Номер партии"
+    pk = id
+    
+    lot_number : Code(max=100, unique, required)
+    item : Item(1)
+    
+    # Производство
+    manufactured_date : Date
+    expiry_date : Date
+    shelf_life_days : Int(calc=(expiry_date - manufactured_date).days)
+    
+    # Поставщик
+    vendor : Vendor(0..1)
+    vendor_lot_number : Text(max=100)
+    
+    # Количества
+    original_quantity : Decimal(15,6, min=0, required)
+    current_quantity : Decimal(15,6, min=0, default=0)
+    
+    # Статус
+    status : Enum[Active,Expired,Recalled,Blocked] = Active
+    block_reason : Text(max=500)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity SerialNumber {
+    doc = "Серийный номер"
+    pk = id
+    
+    serial_number : Code(max=100, unique, required)
+    item : Item(1)
+    lot : LotNumber(0..1)
+    
+    # Статус
+    status : Enum[Available,Sold,Returned,Scrapped] = Available
+    
+    # Локация
+    current_warehouse : Warehouse(0..1)
+    current_location : Location(0..1)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity LotGenealogy {
+    doc = "Генеалогия партии - полная история движений"
+    pk = id
+    
+    lot : LotNumber(1)
+    
+    # Движение
+    transaction_type : Enum[Receipt,Issue,Transfer,Return]
+    from_location : Location(0..1)
+    to_location : Location(0..1)
+    
+    quantity : Decimal(15,6, required)
+    transaction_date : DateTime(required)
+    
+    # Источник
+    source_document : Text(max=100)
+    user : User(1)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Действия
+  action CreateLotFromReceipt(item: Item, lot_number: Text, quantity: Decimal, expiry_date: Date) {
+    lot = create_lot_number(item, lot_number, quantity, expiry_date)
+    
+    # Проверка срока годности
+    if expiry_date <= today() {
+      lot.status = Expired
+    } else if (expiry_date - today()).days <= 30 {
+      create_expiry_alert(lot)
+    }
+    
+    emit Event.LotCreated(lot.id, lot.lot_number)
+  }
+
+  action TraceLotMovement(lot: LotNumber) {
+    # Получение полной истории движений
+    movements = get_lot_movements(lot)
+    
+    genealogy = create_lot_genealogy_report(lot, movements)
+    
+    emit Event.LotTraced(lot.id, movements.count())
+  }
+
+  # UI Forms
+  list LotNumberList columns={lot_number,item.item_code,manufactured_date,expiry_date,current_quantity,status}
+       filters={item,status,expiry_date}
+       sort=expiry_date asc
+       page=25
+} 

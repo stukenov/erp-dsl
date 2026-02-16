@@ -1,0 +1,796 @@
+module EInvoicing {
+  doc = "e-Invoicing & e-Payments - электронный документооборот и платежи"
+
+  # e-Invoice Connectors
+  entity EInvoiceProvider {
+    doc = "Провайдеры электронного документооборота"
+    pk = id
+    
+    # Основные данные
+    provider_code : Code(max=20, unique, required)
+    name : Text(1..200, required, i18n)
+    description : Text(max=500, i18n)
+    
+    # Тип провайдера
+    provider_type : Enum[Government,Private,International] = Government
+    country_code : Code(2, required) # KZ, RU, EU
+    
+    # Поддерживаемые стандарты
+    supported_formats : Enum[UBL21,FACTURX,EDIFACT,XML,JSON][]
+    supported_operations : Enum[Send,Receive,Status,Cancel,Reject][]
+    
+    # Настройки подключения
+    api_endpoint : URL
+    test_endpoint : URL
+    authentication_type : Enum[Certificate,Token,OAuth,Basic] = Certificate
+    
+    # Сертификаты и ключи
+    client_certificate : Attachment(0..1)
+    private_key : Attachment(0..1)
+    ca_certificate : Attachment(0..1)
+    
+    # Настройки
+    is_active : Bool = true
+    is_test_mode : Bool = false
+    timeout_seconds : Int(min=1, max=300, default=30)
+    retry_attempts : Int(min=0, max=10, default=3)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity EInvoiceConfiguration {
+    doc = "Конфигурация электронного документооборота для компании"
+    pk = id
+    
+    company : Company(1)
+    provider : EInvoiceProvider(1)
+    
+    # Настройки компании у провайдера
+    company_id_at_provider : Text(max=100, required)
+    company_name_at_provider : Text(max=200)
+    
+    # Аутентификация
+    username : Text(max=100)
+    password : Text(max=100) # Зашифрованный
+    api_key : Text(max=500) # Зашифрованный
+    certificate : Attachment(0..1)
+    
+    # Настройки отправки
+    auto_send : Bool = false
+    send_copies_to : Email[]
+    
+    # Форматы
+    default_format : Enum[UBL21,FACTURX,EDIFACT,XML,JSON] = UBL21
+    
+    # Статус
+    is_active : Bool = true
+    last_test_date : DateTime
+    last_test_result : Bool
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Digital Signature Engine
+  entity DigitalSignature {
+    doc = "Цифровые подписи документов"
+    pk = id
+    
+    # Документ
+    document_type : Enum[Invoice,Contract,Statement,Report,Other]
+    document_id : Text(max=100, required)
+    document_hash : Text(max=256, required) # SHA-256 хеш документа
+    
+    # Подпись
+    signature_data : Text(max=10000, required) # Base64 подпись
+    signature_algorithm : Enum[RSA_SHA256,ECDSA_SHA256,GOST_R3410] = RSA_SHA256
+    
+    # Сертификат подписанта
+    certificate : DigitalCertificate(1)
+    signer : User(1)
+    
+    # Временная метка
+    timestamp : DateTime(auto_create)
+    timestamp_authority : Text(max=200)
+    
+    # Статус проверки
+    verification_status : Enum[NotVerified,Valid,Invalid,Expired,Revoked] = NotVerified
+    verification_date : DateTime
+    verification_errors : Text[]
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity DigitalCertificate {
+    doc = "Цифровые сертификаты"
+    pk = id
+    
+    # Основные данные
+    certificate_name : Text(1..200, required)
+    subject_name : Text(1..500, required)
+    issuer_name : Text(1..500, required)
+    
+    # Сертификат
+    certificate_data : Text(max=10000, required) # Base64 DER
+    private_key_data : Text(max=10000) # Base64 DER (зашифрованный)
+    
+    # Даты действия
+    valid_from : DateTime(required)
+    valid_to : DateTime(required)
+    
+    # Тип сертификата
+    certificate_type : Enum[Personal,Corporate,Test] = Personal
+    key_usage : Enum[DigitalSignature,KeyEncipherment,DataEncipherment][]
+    
+    # Владелец
+    owner : User(1)
+    company : Company(1)
+    
+    # Статус
+    status : Enum[Active,Expired,Revoked,Suspended] = Active
+    revocation_date : DateTime
+    revocation_reason : Text(max=500)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # e-Invoice Documents
+  entity EInvoice {
+    doc = "Электронный счёт"
+    pk = id
+    
+    # Связь с обычным счётом
+    customer_invoice : CustomerInvoice(0..1)
+    vendor_invoice : VendorInvoice(0..1)
+    
+    # Провайдер и конфигурация
+    provider : EInvoiceProvider(1)
+    configuration : EInvoiceConfiguration(1)
+    
+    # Основные данные
+    einvoice_number : Text(max=100, required)
+    einvoice_id : Text(max=100, unique) # ID у провайдера
+    
+    # Направление
+    direction : Enum[Outgoing,Incoming] = Outgoing
+    
+    # Формат и данные
+    format : Enum[UBL21,FACTURX,EDIFACT,XML,JSON] = UBL21
+    document_data : Text(max=50000, required) # XML/JSON данные
+    original_file : Attachment(0..1)
+    
+    # Статус отправки/получения
+    status : Enum[Draft,Sent,Delivered,Accepted,Rejected,Cancelled,Error] = Draft
+    
+    # Даты и события
+    created_date : DateTime(auto_create)
+    sent_date : DateTime
+    delivered_date : DateTime
+    accepted_date : DateTime
+    rejected_date : DateTime
+    
+    # Ответы провайдера
+    provider_reference : Text(max=200)
+    provider_response : Json
+    delivery_confirmation : Json
+    
+    # Ошибки
+    last_error : Text(max=1000)
+    retry_count : Int(default=0)
+    
+    # Подпись
+    digital_signature : DigitalSignature(0..1)
+    
+    # События статуса
+    status_events : EInvoiceStatusEvent*
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity EInvoiceStatusEvent {
+    doc = "События изменения статуса электронного счёта"
+    pk = id
+    
+    einvoice : EInvoice(1, backref=status_events, cascade)
+    
+    # Событие
+    event_type : Enum[Created,Sent,Delivered,Accepted,Rejected,Cancelled,Error,Retry]
+    old_status : Enum[Draft,Sent,Delivered,Accepted,Rejected,Cancelled,Error]
+    new_status : Enum[Draft,Sent,Delivered,Accepted,Rejected,Cancelled,Error]
+    
+    # Детали
+    event_message : Text(max=1000)
+    provider_message : Text(max=1000)
+    
+    # Время
+    event_timestamp : DateTime(auto_create)
+    
+    # Пользователь (если инициировано вручную)
+    user : User(0..1)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Payments API
+  entity PaymentProvider {
+    doc = "Провайдеры платёжных услуг"
+    pk = id
+    
+    # Основные данные
+    provider_code : Code(max=20, unique, required)
+    name : Text(1..200, required, i18n)
+    description : Text(max=500, i18n)
+    
+    # Тип провайдера
+    provider_type : Enum[Bank,PaymentSystem,Gateway,Mobile] = Gateway
+    country_code : Code(2, required)
+    
+    # Поддерживаемые методы
+    supported_methods : Enum[Card,BankTransfer,Mobile,QR,Crypto,Wallet][]
+    supported_currencies : Currency[]
+    
+    # API настройки
+    api_endpoint : URL
+    test_endpoint : URL
+    api_version : Text(max=20)
+    
+    # Аутентификация
+    authentication_type : Enum[ApiKey,OAuth,Certificate,Basic] = ApiKey
+    
+    # Комиссии
+    fee_structure : Json # Структура комиссий
+    
+    # Настройки
+    is_active : Bool = true
+    is_test_mode : Bool = false
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity PaymentConfiguration {
+    doc = "Конфигурация платёжного провайдера для компании"
+    pk = id
+    
+    company : Company(1)
+    provider : PaymentProvider(1)
+    
+    # Настройки подключения
+    merchant_id : Text(max=100, required)
+    api_key : Text(max=500) # Зашифрованный
+    secret_key : Text(max=500) # Зашифрованный
+    
+    # Настройки платежей
+    auto_capture : Bool = true
+    default_currency : Currency(1)
+    
+    # Webhook
+    webhook_url : URL
+    webhook_secret : Text(max=200)
+    
+    # Статус
+    is_active : Bool = true
+    last_test_date : DateTime
+    last_test_result : Bool
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity EPayment {
+    doc = "Электронный платёж"
+    pk = id
+    
+    # Связь с документами
+    customer_invoice : CustomerInvoice(0..1)
+    customer_payment : CustomerPayment(0..1)
+    
+    # Провайдер
+    provider : PaymentProvider(1)
+    configuration : PaymentConfiguration(1)
+    
+    # Основные данные
+    payment_number : Code(auto_seq="EP-{YYYY}-{######}")
+    provider_payment_id : Text(max=200) # ID у провайдера
+    
+    # Суммы
+    currency : Currency(1)
+    amount : Money(required, min=0)
+    fee_amount : Money(min=0, default=0)
+    net_amount : Money(calc=amount - fee_amount)
+    
+    # Метод платежа
+    payment_method : Enum[Card,BankTransfer,Mobile,QR,Crypto,Wallet]
+    
+    # Данные плательщика
+    payer_name : Text(max=200)
+    payer_email : Email
+    payer_phone : Phone
+    
+    # Данные карты (если применимо)
+    card_mask : Text(max=20) # Маскированный номер карты
+    card_type : Text(max=50)
+    
+    # Статус
+    status : Enum[Created,Pending,Authorized,Captured,Cancelled,Failed,Refunded] = Created
+    
+    # Даты
+    created_date : DateTime(auto_create)
+    authorized_date : DateTime
+    captured_date : DateTime
+    failed_date : DateTime
+    
+    # Ответы провайдера
+    provider_response : Json
+    authorization_code : Text(max=50)
+    transaction_id : Text(max=200)
+    
+    # Ошибки
+    error_code : Text(max=50)
+    error_message : Text(max=500)
+    
+    # Возвраты
+    refunds : EPaymentRefund*
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity EPaymentRefund {
+    doc = "Возврат электронного платежа"
+    pk = id
+    
+    payment : EPayment(1, backref=refunds, cascade)
+    
+    # Основные данные
+    refund_number : Code(auto_seq="REF-{YYYY}-{######}")
+    provider_refund_id : Text(max=200)
+    
+    # Сумма возврата
+    refund_amount : Money(required, min=0)
+    reason : Text(max=500)
+    
+    # Статус
+    status : Enum[Pending,Completed,Failed] = Pending
+    
+    # Даты
+    requested_date : DateTime(auto_create)
+    completed_date : DateTime
+    
+    # Ответ провайдера
+    provider_response : Json
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  # Real-time Status & Webhooks
+  entity WebhookEndpoint {
+    doc = "Webhook endpoints для получения уведомлений"
+    pk = id
+    
+    # Основные данные
+    endpoint_name : Text(1..100, required)
+    url : URL(required)
+    
+    # Тип событий
+    event_types : Enum[EInvoiceStatusChanged,PaymentStatusChanged,DocumentSigned,Error][]
+    
+    # Аутентификация
+    secret_token : Text(max=200)
+    
+    # Настройки
+    is_active : Bool = true
+    timeout_seconds : Int(min=1, max=60, default=10)
+    retry_attempts : Int(min=0, max=10, default=3)
+    
+    # Статистика
+    total_calls : Int(default=0)
+    successful_calls : Int(default=0)
+    last_call_date : DateTime
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity WebhookCall {
+    doc = "Вызовы webhook"
+    pk = id
+    
+    endpoint : WebhookEndpoint(1)
+    
+    # Событие
+    event_type : Enum[EInvoiceStatusChanged,PaymentStatusChanged,DocumentSigned,Error]
+    event_data : Json(required)
+    
+    # HTTP данные
+    http_method : Enum[POST,PUT] = POST
+    request_headers : Json
+    request_body : Text(max=10000)
+    
+    # Ответ
+    response_status : Int
+    response_headers : Json
+    response_body : Text(max=10000)
+    response_time_ms : Int
+    
+    # Статус
+    status : Enum[Pending,Success,Failed,Timeout] = Pending
+    attempt_number : Int(min=1, default=1)
+    
+    # Время
+    created_at : DateTime(auto_create)
+    sent_at : DateTime
+    completed_at : DateTime
+    
+    # Ошибка
+    error_message : Text(max=1000)
+  }
+
+  # PDF/Print Forms
+  entity DocumentTemplate {
+    doc = "Шаблоны документов"
+    pk = id
+    
+    company : Company(1)
+    
+    # Основные данные
+    template_name : Text(1..100, required)
+    document_type : Enum[Invoice,Receipt,Statement,Contract,Report] = Invoice
+    
+    # Шаблон
+    template_format : Enum[HTML,PDF,DOCX,ODT] = HTML
+    template_content : Text(max=50000, required) # HTML/CSS шаблон
+    
+    # Настройки
+    page_format : Enum[A4,A5,Letter,Legal] = A4
+    orientation : Enum[Portrait,Landscape] = Portrait
+    
+    # Брендинг
+    logo : Attachment(0..1)
+    header_content : Text(max=2000)
+    footer_content : Text(max=2000)
+    
+    # Цвета и стили
+    primary_color : Text(max=7) # HEX цвет
+    secondary_color : Text(max=7)
+    font_family : Text(max=100, default="Arial")
+    
+    # QR код и штрих-код
+    include_qr_code : Bool = false
+    qr_code_content : Text(max=500) # Шаблон содержимого QR
+    include_barcode : Bool = false
+    barcode_format : Enum[Code128,EAN13,QR] = Code128
+    
+    # Статус
+    is_active : Bool = true
+    is_default : Bool = false
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity GeneratedDocument {
+    doc = "Сгенерированные документы"
+    pk = id
+    
+    # Источник
+    document_type : Enum[Invoice,Receipt,Statement,Contract,Report]
+    document_id : Text(max=100, required)
+    template : DocumentTemplate(1)
+    
+    # Файл
+    generated_file : Attachment(1)
+    file_format : Enum[PDF,HTML,DOCX,ODT] = PDF
+    file_size : Int(min=0)
+    
+    # Данные генерации
+    generation_data : Json # Данные, использованные для генерации
+    
+    # Статус
+    status : Enum[Generated,Sent,Delivered,Printed] = Generated
+    
+    # Доставка
+    delivery_method : Enum[Email,Download,Print,Portal]
+    delivered_to : Text(max=200)
+    delivered_at : DateTime
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  # Logging & Audit
+  entity EInvoiceAuditLog {
+    doc = "Журнал аудита электронного документооборота"
+    pk = id
+    
+    # Основные данные
+    company : Company(1)
+    operation_type : Enum[Send,Receive,Sign,Verify,Status,Cancel,Error]
+    
+    # Объект операции
+    object_type : Enum[EInvoice,EPayment,Certificate,Configuration]
+    object_id : Text(max=100, required)
+    
+    # Пользователь и время
+    user : User(0..1)
+    timestamp : DateTime(auto_create)
+    session_id : Text(max=100)
+    ip_address : Text(max=45)
+    
+    # Детали операции
+    operation_details : Json
+    request_data : Json
+    response_data : Json
+    
+    # Результат
+    success : Bool = true
+    error_code : Text(max=50)
+    error_message : Text(max=1000)
+    
+    # Провайдер
+    provider : EInvoiceProvider(0..1)
+    provider_reference : Text(max=200)
+    
+    # Хеш для целостности
+    data_hash : Text(max=256)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Действия модуля e-Invoicing
+  action SendEInvoice(invoice: CustomerInvoice, configuration: EInvoiceConfiguration) {
+    # Создание электронного счёта
+    einvoice = create_einvoice_from_invoice(invoice, configuration)
+    
+    # Генерация XML/JSON в нужном формате
+    document_data = generate_einvoice_data(einvoice, configuration.default_format)
+    einvoice.document_data = document_data
+    
+    # Подпись документа
+    if configuration.certificate {
+      signature = sign_document(document_data, configuration.certificate)
+      einvoice.digital_signature = signature
+    }
+    
+    # Отправка провайдеру
+    provider_result = send_to_provider(einvoice, configuration)
+    
+    if provider_result.success {
+      einvoice.status = Sent
+      einvoice.provider_reference = provider_result.reference
+      einvoice.sent_date = now()
+      
+      # Создание события
+      create_status_event(einvoice, Created, Sent, "Sent to provider")
+      
+      emit Event.EInvoiceSent(einvoice.id, invoice.id)
+    } else {
+      einvoice.status = Error
+      einvoice.last_error = provider_result.error
+      
+      create_status_event(einvoice, Created, Error, provider_result.error)
+      
+      emit Event.EInvoiceFailed(einvoice.id, provider_result.error)
+    }
+  }
+
+  action ProcessEPayment(invoice: CustomerInvoice, payment_data: Json, configuration: PaymentConfiguration) {
+    # Создание электронного платежа
+    epayment = create_epayment(invoice, payment_data, configuration)
+    
+    # Отправка на авторизацию
+    auth_result = authorize_payment(epayment, configuration)
+    
+    if auth_result.success {
+      epayment.status = Authorized
+      epayment.authorization_code = auth_result.auth_code
+      epayment.transaction_id = auth_result.transaction_id
+      epayment.authorized_date = now()
+      
+      # Автоматическое списание если настроено
+      if configuration.auto_capture {
+        capture_result = capture_payment(epayment, configuration)
+        
+        if capture_result.success {
+          epayment.status = Captured
+          epayment.captured_date = now()
+          
+          # Создание обычного платежа в системе
+          customer_payment = create_customer_payment_from_epayment(epayment)
+          epayment.customer_payment = customer_payment
+          
+          emit Event.EPaymentCaptured(epayment.id, epayment.amount)
+        }
+      }
+      
+      emit Event.EPaymentAuthorized(epayment.id, epayment.amount)
+    } else {
+      epayment.status = Failed
+      epayment.error_code = auth_result.error_code
+      epayment.error_message = auth_result.error_message
+      epayment.failed_date = now()
+      
+      emit Event.EPaymentFailed(epayment.id, auth_result.error_message)
+    }
+  }
+
+  action ProcessWebhook(endpoint: WebhookEndpoint, event_type: Text, event_data: Json) {
+    # Создание записи вызова webhook
+    call = create_webhook_call(endpoint, event_type, event_data)
+    
+    # Подготовка данных запроса
+    request_body = prepare_webhook_payload(event_type, event_data)
+    
+    # Подпись запроса
+    if endpoint.secret_token {
+      signature = calculate_webhook_signature(request_body, endpoint.secret_token)
+      call.request_headers = {"X-Webhook-Signature": signature}
+    }
+    
+    # Отправка HTTP запроса
+    http_result = send_webhook_request(endpoint.url, request_body, call.request_headers)
+    
+    # Обработка результата
+    call.response_status = http_result.status_code
+    call.response_headers = http_result.headers
+    call.response_body = http_result.body
+    call.response_time_ms = http_result.duration_ms
+    call.completed_at = now()
+    
+    if http_result.success {
+      call.status = Success
+      endpoint.successful_calls += 1
+    } else {
+      call.status = Failed
+      call.error_message = http_result.error
+      
+      # Повторная попытка если настроено
+      if call.attempt_number < endpoint.retry_attempts {
+        schedule_webhook_retry(call)
+      }
+    }
+    
+    endpoint.total_calls += 1
+    endpoint.last_call_date = now()
+    
+    emit Event.WebhookProcessed(call.id, call.status)
+  }
+
+  action GenerateDocumentPDF(document_id: Text, document_type: Enum[Invoice,Receipt,Statement], template: DocumentTemplate) {
+    # Получение данных документа
+    document_data = get_document_data(document_id, document_type)
+    
+    # Генерация HTML из шаблона
+    html_content = render_template(template.template_content, document_data)
+    
+    # Добавление брендинга
+    if template.logo {
+      html_content = add_logo_to_html(html_content, template.logo)
+    }
+    
+    # Добавление QR кода
+    if template.include_qr_code {
+      qr_content = render_template(template.qr_code_content, document_data)
+      qr_image = generate_qr_code(qr_content)
+      html_content = add_qr_code_to_html(html_content, qr_image)
+    }
+    
+    # Генерация PDF
+    pdf_file = generate_pdf_from_html(html_content, template.page_format, template.orientation)
+    
+    # Создание записи сгенерированного документа
+    generated_doc = create_generated_document(document_id, document_type, template, pdf_file)
+    
+    emit Event.DocumentGenerated(generated_doc.id, document_type)
+  }
+
+  action VerifyDigitalSignature(signature: DigitalSignature) {
+    # Получение документа
+    document_data = get_document_by_signature(signature)
+    
+    # Проверка хеша документа
+    calculated_hash = calculate_sha256(document_data)
+    if calculated_hash != signature.document_hash {
+      signature.verification_status = Invalid
+      signature.verification_errors.add("Document hash mismatch")
+      return
+    }
+    
+    # Проверка сертификата
+    certificate = signature.certificate
+    if certificate.status != Active {
+      signature.verification_status = Invalid
+      signature.verification_errors.add("Certificate not active")
+      return
+    }
+    
+    if certificate.valid_to < now() {
+      signature.verification_status = Expired
+      signature.verification_errors.add("Certificate expired")
+      return
+    }
+    
+    # Проверка подписи
+    verification_result = verify_signature_cryptographically(
+      signature.signature_data, 
+      signature.document_hash, 
+      certificate.certificate_data,
+      signature.signature_algorithm
+    )
+    
+    if verification_result.valid {
+      signature.verification_status = Valid
+    } else {
+      signature.verification_status = Invalid
+      signature.verification_errors = verification_result.errors
+    }
+    
+    signature.verification_date = now()
+    
+    emit Event.SignatureVerified(signature.id, signature.verification_status)
+  }
+
+  # UI Forms
+  form EInvoiceProviderForm for EInvoiceProvider layout=2col {
+    group "Основная информация" {
+      provider_code, name, description
+      provider_type, country_code
+    }
+    
+    group "Поддерживаемые форматы" {
+      supported_formats, supported_operations
+    }
+    
+    group "Настройки подключения" {
+      api_endpoint, test_endpoint
+      authentication_type, timeout_seconds
+    }
+    
+    group "Сертификаты" collapsible {
+      client_certificate, private_key, ca_certificate
+    }
+  }
+
+  form EInvoiceForm for EInvoice layout=1col {
+    group "Основная информация" {
+      einvoice_number, direction, format
+      provider, status
+    }
+    
+    group "Связанные документы" {
+      customer_invoice, vendor_invoice
+    }
+    
+    group "Статус и даты" {
+      sent_date, delivered_date, accepted_date
+      provider_reference
+    }
+    
+    group "События статуса" collapsible {
+      status_events
+    }
+  }
+
+  list EInvoiceList columns={einvoice_number,direction,status,sent_date,provider.name}
+       filters={status,direction,provider,sent_date}
+       sort=created_date desc
+       page=25
+
+  list EPaymentList columns={payment_number,amount,payment_method,status,created_date}
+       filters={status,payment_method,provider,created_date}
+       sort=created_date desc
+       page=25
+
+  list WebhookCallList columns={endpoint.endpoint_name,event_type,status,response_status,created_at}
+       filters={endpoint,event_type,status}
+       sort=created_at desc
+       page=50
+} 

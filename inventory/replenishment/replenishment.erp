@@ -1,0 +1,179 @@
+module StockReplenishment {
+  doc = "Stock Replenishment & Planning - пополнение запасов и планирование"
+
+  entity ReplenishmentRule {
+    doc = "Правила пополнения запасов"
+    pk = id
+    
+    item : Item(1)
+    warehouse : Warehouse(1)
+    
+    # Параметры пополнения
+    reorder_point : Decimal(15,6, min=0, required)
+    reorder_quantity : Decimal(15,6, min=0, required)
+    max_stock_level : Decimal(15,6, min=0)
+    safety_stock : Decimal(15,6, min=0, default=0)
+    
+    # Метод расчёта
+    replenishment_method : Enum[FixedOrderQuantity,EOQ,MinMax,Kanban] = FixedOrderQuantity
+    
+    # Поставщик по умолчанию
+    preferred_vendor : Vendor(0..1)
+    lead_time_days : Int(min=0, default=7)
+    
+    is_active : Bool = true
+    created_at : DateTime(auto_create)
+  }
+
+  entity ReplenishmentProposal {
+    doc = "Предложение пополнения"
+    pk = id
+    
+    proposal_number : Code(auto_seq="REP-{YYYY}-{######}", unique, required)
+    item : Item(1)
+    warehouse : Warehouse(1)
+    
+    # Текущее состояние
+    current_stock : Decimal(15,6, min=0, default=0)
+    available_stock : Decimal(15,6, min=0, default=0)
+    
+    # Предложение
+    suggested_quantity : Decimal(15,6, min=0, required)
+    suggested_vendor : Vendor(0..1)
+    estimated_cost : Money(min=0)
+    
+    # Обоснование
+    reason : Enum[BelowReorderPoint,ForecastDemand,SeasonalAdjustment,ManualRequest] = BelowReorderPoint
+    
+    # Статус
+    status : Enum[Generated,Reviewed,Approved,Rejected,Ordered] = Generated
+    
+    # Reviewer
+    reviewed_by : User(0..1)
+    review_date : Date
+    review_comments : Text(max=1000)
+    
+    created_at : DateTime(auto_create)
+    expires_at : DateTime(calc=created_at + 7.days)
+  }
+
+  entity TransferOrder {
+    doc = "Заказ на перемещение между складами"
+    pk = id
+    
+    transfer_number : Code(auto_seq="TO-{YYYY}-{######}", unique, required)
+    
+    # Склады
+    from_warehouse : Warehouse(1)
+    to_warehouse : Warehouse(1)
+    
+    # Статус
+    status : Enum[Draft,Released,InTransit,Received,Cancelled] = Draft
+    
+    # Сроки
+    ship_date : Date(required)
+    expected_receipt_date : Date(required)
+    actual_receipt_date : Date
+    
+    # Строки
+    lines : TransferOrderLine*
+    
+    created_at : DateTime(auto_create)
+    created_by : User(1)
+  }
+
+  entity TransferOrderLine {
+    doc = "Строка заказа на перемещение"
+    pk = id
+    
+    transfer_order : TransferOrder(1, backref=lines, cascade)
+    item : Item(1)
+    
+    transfer_quantity : Decimal(15,6, min=0, required)
+    shipped_quantity : Decimal(15,6, min=0, default=0)
+    received_quantity : Decimal(15,6, min=0, default=0)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Действия
+  action GenerateReplenishmentProposals(warehouse: Warehouse) {
+    # Получение товаров с низкими остатками
+    items_below_reorder = get_items_below_reorder_point(warehouse)
+    
+    for item_balance in items_below_reorder {
+      rule = get_replenishment_rule(item_balance.item, warehouse)
+      
+      if rule {
+        # Создание предложения пополнения
+        proposal = create_replenishment_proposal(
+          item_balance.item,
+          warehouse,
+          rule.reorder_quantity,
+          rule.preferred_vendor
+        )
+        
+        proposal.current_stock = item_balance.on_hand_quantity
+        proposal.available_stock = item_balance.available_quantity
+        proposal.estimated_cost = rule.reorder_quantity * item_balance.item.average_cost
+      }
+    }
+    
+    emit Event.ReplenishmentProposalsGenerated(warehouse.id, items_below_reorder.count())
+  }
+
+  action CreateTransferOrder(from_warehouse: Warehouse, to_warehouse: Warehouse, transfer_items: Json[]) {
+    transfer_order = create_transfer_order(from_warehouse, to_warehouse)
+    
+    for item_data in transfer_items {
+      create_transfer_order_line(
+        transfer_order,
+        item_data.item,
+        item_data.quantity
+      )
+    }
+    
+    emit Event.TransferOrderCreated(transfer_order.id, transfer_items.count())
+  }
+
+  action ExecuteTransfer(transfer_order: TransferOrder) when transfer_order.status == Released {
+    transfer_order.status = InTransit
+    
+    # Списание с исходного склада
+    for line in transfer_order.lines {
+      PostInventoryTransaction(
+        line.item,
+        transfer_order.from_warehouse,
+        -line.transfer_quantity,
+        Transfer,
+        transfer_order.transfer_number
+      )
+      
+      line.shipped_quantity = line.transfer_quantity
+    }
+    
+    emit Event.TransferShipped(transfer_order.id)
+  }
+
+  # UI Forms
+  form ReplenishmentRuleForm for ReplenishmentRule layout=2col {
+    group "Основная информация" {
+      item, warehouse
+      replenishment_method
+    }
+    
+    group "Параметры пополнения" {
+      reorder_point, reorder_quantity
+      max_stock_level, safety_stock
+    }
+    
+    group "Поставщик" {
+      preferred_vendor, lead_time_days
+    }
+  }
+
+  list ReplenishmentProposalList columns={proposal_number,item.item_code,warehouse.warehouse_name,suggested_quantity,status}
+       filters={status,warehouse,reason}
+       sort=created_at desc
+       page=25
+} 

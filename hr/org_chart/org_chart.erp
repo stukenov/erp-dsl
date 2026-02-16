@@ -1,0 +1,724 @@
+module OrganizationalStructure {
+  doc = "Org Chart & Position Management - управление организационной структурой и позициями"
+
+  # 1. Org Structure Designer
+  entity Department {
+    doc = "Департаменты и подразделения организации"
+    pk = id
+    
+    # Основная информация
+    department_code : Code(max=20, unique, required)
+    department_name : Text(1..200, required, i18n)
+    short_name : Text(max=50, i18n)
+    description : Text(max=1000, i18n)
+    
+    # Иерархия
+    parent_department : Department(0..1)
+    level : Int(min=1, max=10, default=1)
+    path : Text(max=500) # Полный путь в иерархии
+    is_leaf : Bool = true # Конечный узел без подчиненных
+    
+    # Организационная привязка
+    legal_entity : Company(1)
+    
+    # Руководство
+    head_of_department : Employee(0..1) # Руководитель департамента
+    deputy_head : Employee(0..1) # Заместитель
+    
+    # Местоположение
+    office_location : Text(max=200)
+    floor : Text(max=20)
+    building : Text(max=100)
+    
+    # Контактная информация
+    department_email : Email
+    department_phone : Phone
+    
+    # Бюджет и лимиты
+    fte_budget : Int(min=0, default=0) # Лимит штатных единиц
+    current_fte : Int(min=0, default=0) # Текущее количество сотрудников
+    available_fte : Int(calc=fte_budget - current_fte)
+    
+    # Финансовый бюджет
+    annual_salary_budget : Money(min=0, default=0)
+    current_salary_cost : Money(min=0, default=0)
+    available_budget : Money(calc=annual_salary_budget - current_salary_cost)
+    budget_currency : Currency(1)
+    
+    # Центр затрат
+    cost_center : Text(max=50) # Связь с GL
+    
+    # Статус
+    is_active : Bool = true
+    effective_from : Date(required, default=today())
+    effective_to : Date
+    
+    # Подчиненные департаменты
+    child_departments : Department[]
+    
+    # Позиции в департаменте
+    positions : Position[]
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity Position {
+    doc = "Позиции/должности в организации"
+    pk = id
+    
+    # Основная информация
+    position_code : Code(max=30, unique, required)
+    position_title : Text(1..200, required, i18n)
+    position_title_short : Text(max=100, i18n)
+    
+    # Организационная привязка
+    department : Department(1, backref=positions, cascade)
+    job_family : JobFamily(1)
+    grade : Grade(1)
+    
+    # Иерархия
+    reports_to : Position(0..1) # Прямой руководитель
+    direct_reports : Position[] # Прямые подчиненные
+    
+    # Статус позиции
+    position_status : Enum[Active,Inactive,Frozen,PendingApproval] = Active
+    position_type : Enum[Regular,Temporary,Contract,Internship] = Regular
+    
+    # Занятость
+    fte : Decimal(3,2, min=0, max=2, default=1.0) # Full Time Equivalent
+    is_key_position : Bool = false # Ключевая позиция
+    is_critical_position : Bool = false # Критическая позиция
+    
+    # Местоположение работы
+    work_location : Text(max=200)
+    remote_work_allowed : Bool = false
+    travel_required : Bool = false
+    travel_percentage : Int(min=0, max=100, default=0)
+    
+    # Текущий сотрудник
+    current_employee : Employee(0..1)
+    
+    # Даты
+    created_date : Date(required, default=today())
+    effective_from : Date(required, default=today())
+    effective_to : Date
+    
+    # Бюджет позиции
+    budgeted_salary : Money(min=0)
+    actual_salary : Money(min=0)
+    salary_currency : Currency(1)
+    
+    # Связь с вакансией
+    current_vacancy : Vacancy(0..1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  # 2. Job Catalog
+  entity JobDescription {
+    doc = "Описание должности - детальные требования и обязанности"
+    pk = id
+    
+    position : Position(1)
+    
+    # Версионирование
+    version : Text(max=20, required, default="1.0")
+    effective_from : Date(required, default=today())
+    effective_to : Date
+    is_current : Bool = true
+    
+    # Цель позиции
+    position_purpose : Text(1..2000, required, i18n)
+    
+    # Ключевые обязанности
+    key_responsibilities : Text(max=5000, required, i18n)
+    
+    # Требования к образованию
+    min_education_level : Enum[HighSchool,Bachelor,Master,PhD] = Bachelor
+    preferred_education_level : Enum[HighSchool,Bachelor,Master,PhD] = Master
+    required_fields_of_study : Text[]
+    preferred_fields_of_study : Text[]
+    
+    # Требования к опыту
+    min_experience_years : Int(min=0, max=50, default=0)
+    preferred_experience_years : Int(min=0, max=50, default=2)
+    required_experience_areas : Text[]
+    
+    # Навыки и компетенции
+    technical_skills : JobSkill[]
+    soft_skills : JobSkill[]
+    
+    # Языковые требования
+    language_requirements : JobLanguageRequirement[]
+    
+    # Физические требования
+    physical_requirements : Text(max=1000)
+    
+    # Рабочие условия
+    work_environment : Text(max=1000)
+    work_schedule_notes : Text(max=500)
+    
+    # KPI и метрики
+    success_metrics : Text(max=2000)
+    
+    # Утверждение
+    approved_by : User(0..1)
+    approval_date : Date
+    
+    # Следующий пересмотр
+    next_review_date : Date(calc=effective_from + 1.year)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity JobSkill {
+    doc = "Навыки и компетенции для должности"
+    pk = id
+    
+    job_description : JobDescription(1, backref=technical_skills, cascade)
+    
+    skill_name : Text(1..200, required)
+    skill_category : Enum[Technical,Software,Leadership,Communication,Analytical,Creative,Other] = Technical
+    
+    # Уровень требования
+    proficiency_level : Enum[Beginner,Intermediate,Advanced,Expert] = Intermediate
+    is_required : Bool = true # Обязательный или желательный
+    
+    # Способы оценки
+    assessment_method : Enum[Interview,Test,Portfolio,Certification,Experience] = Interview
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity JobLanguageRequirement {
+    doc = "Языковые требования для должности"
+    pk = id
+    
+    job_description : JobDescription(1, backref=language_requirements, cascade)
+    
+    language_code : Code(2, required) # ISO 639-1
+    language_name : Text(1..100, required)
+    
+    # Уровни требований
+    min_speaking_level : Enum[Beginner,Elementary,Intermediate,UpperIntermediate,Advanced,Native] = Intermediate
+    min_reading_level : Enum[Beginner,Elementary,Intermediate,UpperIntermediate,Advanced,Native] = Intermediate
+    min_writing_level : Enum[Beginner,Elementary,Intermediate,UpperIntermediate,Advanced,Native] = Intermediate
+    
+    is_required : Bool = true
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # 3. Position Budgeting
+  entity PositionBudget {
+    doc = "Бюджет позиций по департаментам и периодам"
+    pk = id
+    
+    # Привязка
+    department : Department(1)
+    fiscal_year : Int(min=2020, max=2050, required)
+    budget_version : Text(max=20, default="1.0")
+    
+    # Плановые показатели
+    planned_positions : Int(min=0, required)
+    planned_fte : Decimal(5,2, min=0, required)
+    planned_salary_budget : Money(min=0, required)
+    
+    # Фактические показатели
+    actual_positions : Int(min=0, default=0)
+    actual_fte : Decimal(5,2, min=0, default=0)
+    actual_salary_cost : Money(min=0, default=0)
+    
+    # Отклонения
+    position_variance : Int(calc=actual_positions - planned_positions)
+    fte_variance : Decimal(5,2, calc=actual_fte - planned_fte)
+    salary_variance : Money(calc=actual_salary_cost - planned_salary_budget)
+    
+    # Прогноз на год
+    forecasted_positions : Int(min=0, default=0)
+    forecasted_fte : Decimal(5,2, min=0, default=0)
+    forecasted_salary_cost : Money(min=0, default=0)
+    
+    # Валюта
+    currency : Currency(1)
+    
+    # Статус
+    status : Enum[Draft,Submitted,Approved,Active] = Draft
+    
+    # Утверждение
+    submitted_by : User(0..1)
+    submitted_date : Date
+    approved_by : User(0..1)
+    approval_date : Date
+    
+    # Комментарии
+    budget_notes : Text(max=2000)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity PositionBudgetLine {
+    doc = "Детализация бюджета по позициям"
+    pk = id
+    
+    position_budget : PositionBudget(1)
+    position : Position(1)
+    
+    # Плановые данные
+    planned_fte : Decimal(3,2, min=0, max=2, default=1.0)
+    planned_salary : Money(min=0, required)
+    planned_start_date : Date
+    planned_end_date : Date
+    
+    # Фактические данные
+    actual_fte : Decimal(3,2, min=0, max=2, default=0)
+    actual_salary : Money(min=0, default=0)
+    actual_start_date : Date
+    actual_end_date : Date
+    
+    # Прогноз
+    forecasted_fte : Decimal(3,2, min=0, max=2, default=0)
+    forecasted_salary : Money(min=0, default=0)
+    
+    # Статус
+    is_filled : Bool = false
+    is_approved : Bool = false
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # 4. Vacancy API
+  entity Vacancy {
+    doc = "Вакансии для найма"
+    pk = id
+    
+    # Основная информация
+    vacancy_number : Code(auto_seq="VAC-{YYYY}-{####}", unique)
+    vacancy_title : Text(1..200, required, i18n)
+    
+    # Привязка к позиции
+    position : Position(1, backref=current_vacancy, cascade)
+    job_description : JobDescription(1)
+    
+    # Статус вакансии
+    vacancy_status : Enum[Draft,Open,OnHold,Closed,Filled,Cancelled] = Draft
+    
+    # Даты
+    opening_date : Date
+    target_fill_date : Date
+    closing_date : Date
+    filled_date : Date
+    
+    # Приоритет найма
+    priority : Enum[Low,Medium,High,Urgent] = Medium
+    urgency_reason : Text(max=500)
+    
+    # Причина открытия
+    opening_reason : Enum[NewPosition,Replacement,Expansion,Backfill,Seasonal] = NewPosition
+    replaced_employee : Employee(0..1) # Если замещение
+    
+    # Требования
+    salary_range_min : Money(min=0)
+    salary_range_max : Money(min=0)
+    salary_currency : Currency(1)
+    is_salary_negotiable : Bool = true
+    
+    # Условия работы
+    employment_type : Enum[FullTime,PartTime,Contract,Temporary,Internship] = FullTime
+    remote_work_options : Enum[None,Hybrid,FullyRemote] = None
+    
+    # Ответственные
+    hiring_manager : Employee(1)
+    recruiter : User(0..1)
+    
+    # Бюджет найма
+    recruitment_budget : Money(min=0, default=0)
+    agency_fee_percentage : Decimal(4,2, min=0, max=50, default=0)
+    
+    # Публикация
+    is_internal_only : Bool = false
+    publish_externally : Bool = true
+    external_job_boards : ExternalJobPosting[]
+    
+    # Метрики найма
+    applications_received : Int(min=0, default=0)
+    interviews_conducted : Int(min=0, default=0)
+    offers_made : Int(min=0, default=0)
+    
+    # Закрытие
+    filled_by_employee : Employee(0..1)
+    closing_reason : Text(max=500)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity ExternalJobPosting {
+    doc = "Публикация вакансии на внешних ресурсах"
+    pk = id
+    
+    vacancy : Vacancy(1, backref=external_job_boards, cascade)
+    
+    # Платформа
+    job_board_name : Enum[HeadHunter,LinkedIn,Rabota,Indeed,Glassdoor,CompanyWebsite,Other] = HeadHunter
+    job_board_url : URL
+    
+    # Публикация
+    posted_date : Date
+    expiry_date : Date
+    is_active : Bool = true
+    
+    # Идентификаторы
+    external_job_id : Text(max=100) # ID на внешней платформе
+    external_url : URL # Ссылка на вакансию
+    
+    # Статистика
+    views_count : Int(min=0, default=0)
+    applications_count : Int(min=0, default=0)
+    
+    # Стоимость
+    posting_cost : Money(min=0, default=0)
+    currency : Currency(1)
+    
+    # Автоматическая синхронизация
+    auto_sync_enabled : Bool = false
+    last_sync_date : DateTime
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity VacancyApproval {
+    doc = "Процесс утверждения вакансий"
+    pk = id
+    
+    vacancy : Vacancy(1)
+    
+    # Процесс утверждения
+    approval_level : Int(min=1, max=5, required)
+    approver : User(1)
+    
+    # Статус
+    approval_status : Enum[Pending,Approved,Rejected,Withdrawn] = Pending
+    
+    # Даты
+    submitted_date : Date(required)
+    response_date : Date
+    
+    # Комментарии
+    approval_notes : Text(max=1000)
+    rejection_reason : Text(max=1000)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Действия модуля Org Chart
+  action CreateDepartment(department_data: Json, parent: Department, created_by: User) {
+    # Создание департамента
+    department = create_department(department_data, parent, created_by)
+    
+    # Установка иерархии
+    if parent {
+      department.parent_department = parent
+      department.level = parent.level + 1
+      department.path = parent.path + "/" + department.department_code
+      
+      # Обновление статуса родителя
+      parent.is_leaf = false
+    } else {
+      department.level = 1
+      department.path = department.department_code
+    }
+    
+    # Логирование
+    LogHREvent(Custom, null, {
+      "action": "department_created",
+      "department_code": department.department_code,
+      "parent_department": parent?.department_code
+    }, today())
+    
+    emit Event.DepartmentCreated(department.id, department.department_code)
+  }
+
+  action CreatePosition(position_data: Json, department: Department, created_by: User) {
+    # Проверка бюджета FTE
+    if department.available_fte <= 0 {
+      throw "Department FTE budget exceeded"
+    }
+    
+    # Создание позиции
+    position = create_position(position_data, department, created_by)
+    
+    # Обновление счетчиков департамента
+    department.current_fte += position.fte
+    
+    # Создание описания должности
+    if position_data.create_job_description {
+      job_description = create_job_description(position, position_data.job_description_data, created_by)
+    }
+    
+    # Логирование
+    LogHREvent(Custom, null, {
+      "action": "position_created",
+      "position_code": position.position_code,
+      "department": department.department_code,
+      "fte": position.fte
+    }, today())
+    
+    emit Event.PositionCreated(position.id, position.position_code, department.id)
+  }
+
+  action CreateVacancy(vacancy_data: Json, position: Position, hiring_manager: Employee, created_by: User) {
+    # Проверка что позиция свободна
+    if position.current_employee != null {
+      throw "Position is already filled"
+    }
+    
+    # Создание вакансии
+    vacancy = create_vacancy(vacancy_data, position, hiring_manager, created_by)
+    
+    # Связывание с позицией
+    position.current_vacancy = vacancy
+    
+    # Создание процесса утверждения если требуется
+    if requires_vacancy_approval(position) {
+      create_vacancy_approval_process(vacancy)
+    }
+    
+    # Логирование
+    LogHREvent(Custom, null, {
+      "action": "vacancy_created",
+      "vacancy_number": vacancy.vacancy_number,
+      "position": position.position_code,
+      "hiring_manager": hiring_manager.full_name
+    }, today())
+    
+    emit Event.VacancyCreated(vacancy.id, vacancy.vacancy_number, position.id)
+  }
+
+  action PublishVacancyExternally(vacancy: Vacancy, job_boards: Enum[HeadHunter,LinkedIn,Rabota][], published_by: User) {
+    # Проверка статуса вакансии
+    if vacancy.vacancy_status != Open {
+      throw "Vacancy must be open to publish externally"
+    }
+    
+    for job_board in job_boards {
+      # Создание записи о публикации
+      posting = create_external_job_posting(vacancy, job_board, published_by)
+      
+      # API интеграция с job board
+      external_id = publish_to_job_board(vacancy, job_board)
+      posting.external_job_id = external_id
+      posting.posted_date = today()
+      
+      # Логирование
+      LogHREvent(Custom, null, {
+        "action": "vacancy_published",
+        "vacancy_number": vacancy.vacancy_number,
+        "job_board": job_board,
+        "external_id": external_id
+      }, today())
+    }
+    
+    emit Event.VacancyPublished(vacancy.id, job_boards)
+  }
+
+  action FillPosition(position: Position, employee: Employee, start_date: Date, filled_by: User) {
+    # Обновление позиции
+    position.current_employee = employee
+    
+    # Обновление сотрудника
+    employee.current_position = position
+    
+    # Закрытие вакансии если есть
+    if position.current_vacancy {
+      vacancy = position.current_vacancy
+      vacancy.vacancy_status = Filled
+      vacancy.filled_date = today()
+      vacancy.filled_by_employee = employee
+      
+      # Деактивация внешних публикаций
+      for posting in vacancy.external_job_boards {
+        posting.is_active = false
+        deactivate_external_posting(posting)
+      }
+    }
+    
+    # Обновление бюджета департамента
+    department = position.department
+    department.current_salary_cost += position.actual_salary
+    
+    # Логирование
+    LogHREvent(PositionChanged, employee, {
+      "action": "position_filled",
+      "position": position.position_code,
+      "department": department.department_code,
+      "start_date": start_date
+    }, start_date)
+    
+    emit Event.PositionFilled(position.id, employee.id, start_date)
+  }
+
+  action UpdatePositionBudget(department: Department, fiscal_year: Int, budget_data: Json, updated_by: User) {
+    # Поиск или создание бюджета
+    budget = get_or_create_position_budget(department, fiscal_year, updated_by)
+    
+    # Обновление плановых показателей
+    budget.planned_positions = budget_data.planned_positions
+    budget.planned_fte = budget_data.planned_fte
+    budget.planned_salary_budget = budget_data.planned_salary_budget
+    
+    # Пересчет отклонений
+    recalculate_budget_variances(budget)
+    
+    # Создание детализации по позициям
+    if budget_data.position_lines {
+      update_position_budget_lines(budget, budget_data.position_lines)
+    }
+    
+    # Логирование
+    LogHREvent(Custom, null, {
+      "action": "budget_updated",
+      "department": department.department_code,
+      "fiscal_year": fiscal_year,
+      "planned_budget": budget.planned_salary_budget
+    }, today())
+    
+    emit Event.PositionBudgetUpdated(budget.id, department.id, fiscal_year)
+  }
+
+  # Workflow для утверждения вакансий
+  workflow VacancyApproval for Vacancy initial=Draft {
+    Draft -> PendingApproval on action SubmitForApproval() if hiring_manager != null
+    PendingApproval -> Open on action ApproveVacancy() if all_approvals_received()
+    PendingApproval -> Draft on action RejectVacancy()
+    Open -> OnHold on action PutOnHold()
+    OnHold -> Open on action ReactivateVacancy()
+    Open -> Filled on action FillVacancy() if filled_by_employee != null
+    * -> Cancelled on action CancelVacancy()
+  }
+
+  # UI Forms
+  form DepartmentForm for Department layout=2col {
+    group "Основная информация" {
+      department_code, department_name, short_name
+      description, legal_entity
+    }
+    
+    group "Иерархия" {
+      parent_department
+    }
+    
+    group "Руководство" {
+      head_of_department, deputy_head
+    }
+    
+    group "Местоположение" {
+      office_location, floor, building
+      department_email, department_phone
+    }
+    
+    group "Бюджет" {
+      fte_budget, annual_salary_budget
+      cost_center
+    }
+    
+    group "Даты" {
+      effective_from, effective_to
+    }
+  }
+
+  form PositionForm for Position layout=2col {
+    group "Основная информация" {
+      position_code, position_title
+      department, job_family, grade
+    }
+    
+    group "Иерархия" {
+      reports_to
+    }
+    
+    group "Характеристики" {
+      position_status, position_type
+      fte, is_key_position, is_critical_position
+    }
+    
+    group "Местоположение" {
+      work_location, remote_work_allowed
+      travel_required, travel_percentage
+    }
+    
+    group "Бюджет" {
+      budgeted_salary, salary_currency
+    }
+    
+    group "Даты" {
+      effective_from, effective_to
+    }
+  }
+
+  form VacancyForm for Vacancy layout=2col {
+    group "Основная информация" {
+      vacancy_title, position
+      hiring_manager, recruiter
+    }
+    
+    group "Статус и приоритет" {
+      vacancy_status, priority, urgency_reason
+      opening_reason, replaced_employee
+    }
+    
+    group "Условия" {
+      salary_range_min, salary_range_max
+      employment_type, remote_work_options
+    }
+    
+    group "Даты" {
+      opening_date, target_fill_date, closing_date
+    }
+    
+    group "Публикация" {
+      is_internal_only, publish_externally
+    }
+    
+    group "Бюджет" {
+      recruitment_budget, agency_fee_percentage
+    }
+  }
+
+  list DepartmentList columns={department_code,department_name,parent_department.department_name,head_of_department.full_name,current_fte,fte_budget,is_active}
+       filters={parent_department,legal_entity,is_active}
+       sort=department_code asc
+       page=25
+
+  list PositionList columns={position_code,position_title,department.department_name,current_employee.full_name,position_status,fte}
+       filters={department,position_status,job_family,grade}
+       sort=position_code asc
+       page=50
+
+  list VacancyList columns={vacancy_number,vacancy_title,position.position_title,hiring_manager.full_name,vacancy_status,opening_date,target_fill_date}
+       filters={vacancy_status,hiring_manager,opening_date,priority}
+       sort=opening_date desc
+       page=25
+
+  list PositionBudgetList columns={department.department_name,fiscal_year,planned_positions,actual_positions,planned_salary_budget,actual_salary_cost,status}
+       filters={department,fiscal_year,status}
+       sort=fiscal_year desc
+       page=25
+} 

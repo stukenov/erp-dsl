@@ -1,0 +1,174 @@
+module PurchaseRequisitionModule {
+  doc = "Purchase Requisition - модуль заявок на закупку"
+
+  entity PurchaseRequisition {
+    doc = "Заявка на закупку"
+    pk = id
+    
+    # Основные данные
+    pr_number : Code(auto_seq="PR-{YYYY}-{######}", unique, required)
+    pr_title : Text(1..200, required)
+    description : Text(max=2000)
+    
+    # Заявитель
+    requestor : User(1)
+    department : Text(max=100)
+    cost_center : Segment(1)
+    project : Segment(0..1)
+    
+    # Бюджет
+    budget_code : Text(max=50)
+    total_amount : Money(required, min=0)
+    currency : Currency(1, default="KZT")
+    budget_available : Money(calc=get_budget_balance(budget_code))
+    budget_exceeded : Bool(calc=total_amount > budget_available)
+    
+    # Сроки
+    required_date : Date(required)
+    requested_date : Date(auto_create)
+    
+    # Категория и тип
+    procurement_category : ProcurementCategory(1)
+    requisition_type : Enum[Goods,Services,CAPEX,OPEX,IT,Travel] = Goods
+    priority : Enum[Low,Medium,High,Urgent] = Medium
+    
+    # Статус
+    status : Enum[Draft,Submitted,PendingApproval,Approved,Rejected,InSourcing,Completed,Cancelled] = Draft
+    
+    # Строки заявки
+    line_items : PurchaseRequisitionLine*
+    
+    # Workflow
+    workflow_instance : WorkflowInstance(0..1)
+    approval_history : PRApprovalHistory*
+    
+    # Обоснование
+    business_justification : Text(max=2000, required)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity PurchaseRequisitionLine {
+    doc = "Строка заявки на закупку"
+    pk = id
+    
+    pr : PurchaseRequisition(1, backref=line_items, cascade)
+    
+    line_number : Int(min=1, required)
+    
+    # Продукт/услуга
+    product : Product(0..1)
+    item_description : Text(1..500, required)
+    
+    # Количество и цена
+    quantity : Decimal(12,3, min=0, required)
+    unit_of_measure : UnitOfMeasure(1)
+    estimated_unit_price : Money(min=0)
+    estimated_total_price : Money(calc=quantity * estimated_unit_price)
+    
+    # Спецификации
+    specifications : Text(max=2000)
+    
+    # Поставщики
+    suggested_vendors : Vendor[]
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity PRApprovalHistory {
+    doc = "История согласований заявки"
+    pk = id
+    
+    pr : PurchaseRequisition(1, backref=approval_history, cascade)
+    
+    approver : User(1)
+    approval_level : Int(min=1)
+    decision : Enum[Approved,Rejected,SendBack] = Approved
+    comments : Text(max=1000)
+    approved_at : DateTime(auto_create)
+  }
+
+  entity RequisitionTemplate {
+    doc = "Шаблоны заявок"
+    pk = id
+    
+    template_name : Text(1..200, required)
+    category : ProcurementCategory(1)
+    template_data : Json(required)
+    
+    is_active : Bool = true
+    usage_count : Int(default=0)
+    
+    created_at : DateTime(auto_create)
+    created_by : User(1)
+  }
+
+  # Действия
+  action SubmitRequisition(pr: PurchaseRequisition) when pr.status == Draft {
+    # Проверка бюджета
+    if pr.budget_exceeded {
+      throw "Budget exceeded for cost center: " + pr.cost_center.segment_code
+    }
+    
+    pr.status = Submitted
+    
+    # Запуск workflow согласования
+    workflow = get_pr_approval_workflow(pr.total_amount, pr.procurement_category)
+    StartWorkflow(workflow, PurchaseRequisition, pr.id, pr.requestor)
+    
+    emit Event.PRSubmitted(pr.id, pr.requestor.id)
+  }
+
+  action ApproveRequisition(pr: PurchaseRequisition, approver: User, comments: Text) {
+    # Создание записи согласования
+    create_approval_history(pr, approver, Approved, comments)
+    
+    # Проверка завершения workflow
+    if is_workflow_completed(pr.workflow_instance) {
+      pr.status = Approved
+      
+      # Автоматический переход к сорсингу
+      if should_auto_source(pr) {
+        pr.status = InSourcing
+        start_sourcing_process(pr)
+      }
+    }
+    
+    emit Event.PRApproved(pr.id, approver.id)
+  }
+
+  # UI Forms
+  form PurchaseRequisitionForm for PurchaseRequisition layout=1col {
+    group "Основная информация" {
+      pr_title, description, requisition_type
+      requestor, department, cost_center, project
+    }
+    
+    group "Бюджет" {
+      budget_code, total_amount, currency
+      budget_available, budget_exceeded
+    }
+    
+    group "Сроки и приоритет" {
+      required_date, priority
+    }
+    
+    group "Категория" {
+      procurement_category
+    }
+    
+    group "Обоснование" {
+      business_justification
+    }
+    
+    group "Строки заявки" {
+      line_items # Табличная часть
+    }
+  }
+
+  list PurchaseRequisitionList columns={pr_number,pr_title,requestor.name,total_amount,status,required_date}
+       filters={status,requestor,procurement_category,required_date}
+       sort=requested_date desc
+       page=25
+} 

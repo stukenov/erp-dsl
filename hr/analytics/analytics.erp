@@ -1,0 +1,934 @@
+module HRAnalyticsWorkforcePlanning {
+  doc = "HR-Analytics & Workforce Planning - аналитика персонала и планирование рабочей силы"
+
+  # 1. Headcount & FTE Analytics
+  entity HeadcountSnapshot {
+    doc = "Снимок численности персонала на определенную дату"
+    pk = id
+    
+    # Основная информация
+    snapshot_date : Date(required)
+    legal_entity : Company(1)
+    
+    # Общая численность
+    total_headcount : Int(min=0, default=0)
+    total_fte : Decimal(8,2, min=0, default=0)
+    active_employees : Int(min=0, default=0)
+    inactive_employees : Int(min=0, default=0)
+    
+    # По типам занятости
+    full_time_count : Int(min=0, default=0)
+    part_time_count : Int(min=0, default=0)
+    contract_count : Int(min=0, default=0)
+    temporary_count : Int(min=0, default=0)
+    intern_count : Int(min=0, default=0)
+    
+    # По департаментам
+    department_breakdown : Json # Разбивка по департаментам
+    
+    # По грейдам
+    grade_breakdown : Json # Разбивка по грейдам
+    
+    # По местоположению
+    location_breakdown : Json # Разбивка по офисам/странам
+    
+    # Демографические данные
+    gender_breakdown : Json # Разбивка по полу
+    age_breakdown : Json # Разбивка по возрасту
+    tenure_breakdown : Json # Разбивка по стажу
+    
+    # Планируемые изменения
+    planned_hires : Int(min=0, default=0)
+    planned_terminations : Int(min=0, default=0)
+    open_vacancies : Int(min=0, default=0)
+    
+    # Сравнение с предыдущим периодом
+    previous_snapshot : HeadcountSnapshot(0..1)
+    headcount_change : Int(calc=total_headcount - (previous_snapshot?.total_headcount ?? 0))
+    headcount_change_percentage : Decimal(5,2)
+    
+    # Статус
+    is_official : Bool = false # Официальный отчет
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity WorkforcePlan {
+    doc = "План развития рабочей силы"
+    pk = id
+    
+    # Основная информация
+    plan_name : Text(1..200, required, i18n)
+    description : Text(max=2000, i18n)
+    
+    # Период планирования
+    plan_year : Int(min=2020, max=2050, required)
+    plan_quarter : Int(min=1, max=4) # Если квартальное планирование
+    
+    # Привязка
+    legal_entity : Company(1)
+    department : Department(0..1) # Может быть общий план
+    
+    # Текущее состояние
+    current_headcount : Int(min=0, required)
+    current_fte : Decimal(8,2, min=0, required)
+    
+    # Планируемые показатели
+    target_headcount : Int(min=0, required)
+    target_fte : Decimal(8,2, min=0, required)
+    
+    # Изменения
+    planned_hires : Int(min=0, default=0)
+    planned_terminations : Int(min=0, default=0)
+    planned_transfers_in : Int(min=0, default=0)
+    planned_transfers_out : Int(min=0, default=0)
+    
+    # Бюджет
+    current_salary_cost : Money(min=0, required)
+    planned_salary_cost : Money(min=0, required)
+    budget_variance : Money(calc=planned_salary_cost - current_salary_cost)
+    currency : Currency(1)
+    
+    # Критические позиции
+    critical_positions : WorkforcePlanPosition[]
+    
+    # Статус плана
+    plan_status : Enum[Draft,Submitted,Approved,Active,Completed] = Draft
+    
+    # Утверждение
+    submitted_by : User(0..1)
+    submitted_date : Date
+    approved_by : User(0..1)
+    approval_date : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity WorkforcePlanPosition {
+    doc = "Позиции в плане развития рабочей силы"
+    pk = id
+    
+    workforce_plan : WorkforcePlan(1, backref=critical_positions, cascade)
+    position : Position(1)
+    
+    # Текущее состояние
+    current_incumbents : Int(min=0, default=0)
+    is_vacant : Bool = false
+    
+    # Планируемые действия
+    action_type : Enum[Hire,Promote,Transfer,Terminate,NoAction] = NoAction
+    planned_date : Date
+    
+    # Кандидаты
+    internal_candidates : Employee[]
+    succession_candidates : Employee[]
+    
+    # Приоритет заполнения
+    priority : Enum[Low,Medium,High,Critical] = Medium
+    business_impact : Text(max=1000)
+    
+    # Бюджет позиции
+    current_cost : Money(min=0, default=0)
+    planned_cost : Money(min=0, default=0)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # 2. Compensation & Benefits Cost Analytics
+  entity CompensationAnalytics {
+    doc = "Аналитика по компенсациям и льготам"
+    pk = id
+    
+    # Период анализа
+    analysis_period : Date(required)
+    period_type : Enum[Monthly,Quarterly,Annual] = Monthly
+    
+    # Привязка
+    legal_entity : Company(1)
+    department : Department(0..1) # Может быть общая аналитика
+    
+    # Общие показатели фонда оплаты
+    total_payroll_cost : Money(min=0, required)
+    base_salary_cost : Money(min=0, default=0)
+    variable_pay_cost : Money(min=0, default=0)
+    overtime_cost : Money(min=0, default=0)
+    bonus_cost : Money(min=0, default=0)
+    benefits_cost : Money(min=0, default=0)
+    
+    # Налоги и взносы
+    total_tax_cost : Money(min=0, default=0)
+    employer_contributions : Money(min=0, default=0)
+    
+    # Общая стоимость персонала
+    total_employee_cost : Money(calc=total_payroll_cost + total_tax_cost + benefits_cost)
+    
+    # Метрики на сотрудника
+    average_total_comp : Money(calc=total_employee_cost / employee_count)
+    median_base_salary : Money(min=0, default=0)
+    cost_per_fte : Money(calc=total_employee_cost / total_fte)
+    
+    # Количественные показатели
+    employee_count : Int(min=0, required)
+    total_fte : Decimal(8,2, min=0, required)
+    
+    # Процент от выручки
+    revenue_amount : Money(min=0, default=0) # Выручка за период
+    payroll_as_percent_of_revenue : Decimal(5,2, calc=total_payroll_cost / revenue_amount * 100)
+    
+    # Разбивка по категориям
+    by_department : Json # Разбивка по департаментам
+    by_grade : Json # Разбивка по грейдам
+    by_position_type : Json # Разбивка по типам позиций
+    by_employment_type : Json # Разбивка по типам занятости
+    
+    # Бенчмаркинг
+    market_percentile : Decimal(5,2, min=0, max=100) # Процентиль рынка
+    market_comparison : Enum[Below,AtMarket,Above] = AtMarket
+    
+    # Валюта
+    currency : Currency(1)
+    
+    # Сравнение с предыдущим периодом
+    previous_period : CompensationAnalytics(0..1)
+    cost_change_percentage : Decimal(5,2)
+    cost_change_amount : Money(calc=total_employee_cost - (previous_period?.total_employee_cost ?? 0))
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity SalaryBenchmark {
+    doc = "Бенчмаркинг заработных плат"
+    pk = id
+    
+    # Основная информация
+    benchmark_name : Text(1..200, required)
+    benchmark_date : Date(required)
+    
+    # Позиция
+    position : Position(1)
+    job_family : JobFamily(1)
+    grade : Grade(1)
+    
+    # Рыночные данные
+    market_data_source : Text(max=200) # Источник данных
+    sample_size : Int(min=1, required)
+    
+    # Статистика зарплат
+    market_p10 : Money(min=0, required) # 10-й процентиль
+    market_p25 : Money(min=0, required) # 25-й процентиль
+    market_p50 : Money(min=0, required) # Медиана
+    market_p75 : Money(min=0, required) # 75-й процентиль
+    market_p90 : Money(min=0, required) # 90-й процентиль
+    market_average : Money(min=0, required) # Среднее
+    
+    # Наша позиция
+    our_average_salary : Money(min=0, required)
+    our_min_salary : Money(min=0, default=0)
+    our_max_salary : Money(min=0, default=0)
+    
+    # Сравнение
+    market_position : Enum[BelowP10,P10P25,P25P50,P50P75,P75P90,AboveP90] = P50P75
+    competitiveness_ratio : Decimal(4,3, calc=our_average_salary / market_p50)
+    
+    # География и индустрия
+    geographic_scope : Enum[Local,Regional,National,Global] = National
+    industry_scope : Text(max=200)
+    company_size_filter : Enum[Small,Medium,Large,All] = All
+    
+    # Валюта
+    currency : Currency(1)
+    
+    # Рекомендации
+    recommended_adjustment : Money(min=0, default=0)
+    adjustment_rationale : Text(max=1000)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  # 3. Turnover & Retention Analytics
+  entity TurnoverAnalytics {
+    doc = "Аналитика текучести кадров"
+    pk = id
+    
+    # Период анализа
+    analysis_period_start : Date(required)
+    analysis_period_end : Date(required)
+    period_type : Enum[Monthly,Quarterly,Annual] = Monthly
+    
+    # Привязка
+    legal_entity : Company(1)
+    department : Department(0..1)
+    
+    # Основные показатели
+    starting_headcount : Int(min=0, required)
+    ending_headcount : Int(min=0, required)
+    average_headcount : Int(calc=(starting_headcount + ending_headcount) / 2)
+    
+    # Движения персонала
+    total_hires : Int(min=0, default=0)
+    total_terminations : Int(min=0, default=0)
+    voluntary_terminations : Int(min=0, default=0)
+    involuntary_terminations : Int(min=0, default=0)
+    
+    # Коэффициенты текучести
+    total_turnover_rate : Decimal(5,2, calc=total_terminations / average_headcount * 100)
+    voluntary_turnover_rate : Decimal(5,2, calc=voluntary_terminations / average_headcount * 100)
+    involuntary_turnover_rate : Decimal(5,2, calc=involuntary_terminations / average_headcount * 100)
+    
+    # Retention rate
+    retention_rate : Decimal(5,2, calc=(1 - total_terminations / starting_headcount) * 100)
+    
+    # Разбивка по категориям
+    turnover_by_department : Json
+    turnover_by_grade : Json
+    turnover_by_tenure : Json
+    turnover_by_performance : Json
+    turnover_by_age_group : Json
+    
+    # Причины увольнений
+    resignation_reasons : Json # Категоризированные причины
+    
+    # Стоимость текучести
+    average_replacement_cost : Money(min=0, default=0)
+    total_turnover_cost : Money(calc=total_terminations * average_replacement_cost)
+    currency : Currency(1)
+    
+    # Прогнозная аналитика
+    predicted_turnover_next_period : Int(min=0, default=0)
+    high_risk_employees_count : Int(min=0, default=0)
+    
+    # Бенчмаркинг
+    industry_average_turnover : Decimal(5,2, min=0, default=0)
+    market_comparison : Enum[Better,Similar,Worse] = Similar
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity EmployeeRetentionRisk {
+    doc = "Оценка риска увольнения сотрудников"
+    pk = id
+    
+    employee : Employee(1)
+    assessment_date : Date(required, default=today())
+    
+    # Общий риск
+    risk_score : Int(min=0, max=100, required)
+    risk_level : Enum[Low,Medium,High,Critical] = Medium
+    
+    # Факторы риска
+    tenure_risk : Int(min=0, max=100, default=0) # Стаж работы
+    salary_risk : Int(min=0, max=100, default=0) # Конкурентность зарплаты
+    performance_risk : Int(min=0, max=100, default=0) # Производительность
+    engagement_risk : Int(min=0, max=100, default=0) # Вовлеченность
+    manager_risk : Int(min=0, max=100, default=0) # Отношения с руководителем
+    career_risk : Int(min=0, max=100, default=0) # Карьерные возможности
+    workload_risk : Int(min=0, max=100, default=0) # Рабочая нагрузка
+    
+    # Индикаторы поведения
+    recent_survey_scores : Json # Последние оценки в опросах
+    absence_pattern : Text(max=500) # Паттерн отсутствий
+    performance_trend : Enum[Improving,Stable,Declining] = Stable
+    last_promotion_date : Date
+    last_salary_increase_date : Date
+    
+    # Внешние факторы
+    market_demand_for_skills : Enum[Low,Medium,High] = Medium
+    competitor_activity : Text(max=500)
+    
+    # Рекомендации по удержанию
+    retention_actions : RetentionAction[]
+    
+    # Прогноз
+    predicted_departure_probability : Decimal(5,2, min=0, max=100)
+    predicted_departure_timeframe : Enum[Within3Months,Within6Months,Within1Year,Beyond1Year] = Within1Year
+    
+    # ML модель
+    ml_model_version : Text(max=50)
+    ml_prediction_confidence : Decimal(5,2, min=0, max=100)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity RetentionAction {
+    doc = "Действия по удержанию сотрудников"
+    pk = id
+    
+    retention_risk : EmployeeRetentionRisk(1, backref=retention_actions, cascade)
+    
+    # Тип действия
+    action_type : Enum[SalaryIncrease,Promotion,Training,Mentoring,ProjectAssignment,FlexibleSchedule,Recognition,Other] = SalaryIncrease
+    
+    # Описание
+    action_description : Text(1..1000, required)
+    expected_impact : Text(max=500)
+    
+    # Приоритет
+    priority : Enum[Low,Medium,High,Critical] = Medium
+    
+    # Ответственный
+    assigned_to : User(1)
+    
+    # Сроки
+    due_date : Date(required)
+    completed_date : Date
+    
+    # Статус
+    action_status : Enum[Planned,InProgress,Completed,Cancelled] = Planned
+    
+    # Результат
+    effectiveness_score : Int(min=0, max=100) # Оценка эффективности после выполнения
+    completion_notes : Text(max=1000)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # 4. Absenteeism & Overtime Analytics
+  entity AttendanceAnalytics {
+    doc = "Аналитика посещаемости и сверхурочных"
+    pk = id
+    
+    # Период анализа
+    analysis_period_start : Date(required)
+    analysis_period_end : Date(required)
+    period_type : Enum[Weekly,Monthly,Quarterly,Annual] = Monthly
+    
+    # Привязка
+    legal_entity : Company(1)
+    department : Department(0..1)
+    
+    # Основные показатели посещаемости
+    total_scheduled_hours : Decimal(10,2, min=0, required)
+    total_worked_hours : Decimal(10,2, min=0, required)
+    total_absence_hours : Decimal(10,2, min=0, default=0)
+    
+    # Коэффициенты
+    attendance_rate : Decimal(5,2, calc=total_worked_hours / total_scheduled_hours * 100)
+    absenteeism_rate : Decimal(5,2, calc=total_absence_hours / total_scheduled_hours * 100)
+    
+    # Типы отсутствий
+    sick_leave_hours : Decimal(10,2, min=0, default=0)
+    vacation_hours : Decimal(10,2, min=0, default=0)
+    personal_leave_hours : Decimal(10,2, min=0, default=0)
+    unauthorized_absence_hours : Decimal(10,2, min=0, default=0)
+    
+    # Сверхурочные
+    total_overtime_hours : Decimal(10,2, min=0, default=0)
+    overtime_rate : Decimal(5,2, calc=total_overtime_hours / total_worked_hours * 100)
+    overtime_cost : Money(min=0, default=0)
+    
+    # Опоздания
+    total_late_arrivals : Int(min=0, default=0)
+    total_late_minutes : Int(min=0, default=0)
+    average_late_minutes : Decimal(5,2, calc=total_late_minutes / total_late_arrivals)
+    
+    # Разбивка по категориям
+    by_department : Json
+    by_employee_type : Json
+    by_shift_type : Json
+    by_day_of_week : Json
+    
+    # Тренды
+    attendance_trend : Enum[Improving,Stable,Declining] = Stable
+    overtime_trend : Enum[Increasing,Stable,Decreasing] = Stable
+    
+    # Корреляции
+    correlation_with_performance : Decimal(4,3, min=-1, max=1, default=0)
+    correlation_with_engagement : Decimal(4,3, min=-1, max=1, default=0)
+    
+    # Валюта для стоимостных показателей
+    currency : Currency(1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity ProductivityMetrics {
+    doc = "Метрики производительности труда"
+    pk = id
+    
+    # Период анализа
+    analysis_period_start : Date(required)
+    analysis_period_end : Date(required)
+    
+    # Привязка
+    legal_entity : Company(1)
+    department : Department(0..1)
+    
+    # Основные показатели
+    total_revenue : Money(min=0, required)
+    total_employee_cost : Money(min=0, required)
+    average_headcount : Decimal(8,2, min=0, required)
+    
+    # Производительность
+    revenue_per_employee : Money(calc=total_revenue / average_headcount)
+    profit_per_employee : Money(min=0, default=0)
+    
+    # Эффективность
+    employee_cost_ratio : Decimal(5,2, calc=total_employee_cost / total_revenue * 100)
+    
+    # Операционные метрики (настраиваемые по индустрии)
+    units_produced : Int(min=0, default=0)
+    units_per_employee : Decimal(8,2, calc=units_produced / average_headcount)
+    quality_score : Decimal(4,2, min=0, max=100, default=0)
+    
+    # Временные метрики
+    average_project_completion_time : Int(min=0, default=0) # В днях
+    on_time_delivery_rate : Decimal(5,2, min=0, max=100, default=0)
+    
+    # Клиентские метрики
+    customer_satisfaction_score : Decimal(4,2, min=0, max=10, default=0)
+    customer_retention_rate : Decimal(5,2, min=0, max=100, default=0)
+    
+    # Инновационные метрики
+    new_ideas_submitted : Int(min=0, default=0)
+    ideas_implemented : Int(min=0, default=0)
+    innovation_rate : Decimal(5,2, calc=ideas_implemented / new_ideas_submitted * 100)
+    
+    # Обучение и развитие
+    training_hours_per_employee : Decimal(6,2, min=0, default=0)
+    training_completion_rate : Decimal(5,2, min=0, max=100, default=0)
+    
+    # Сравнение с предыдущим периодом
+    previous_period : ProductivityMetrics(0..1)
+    productivity_change : Decimal(5,2) # Изменение в процентах
+    
+    # Валюта
+    currency : Currency(1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  # 5. DEI (Diversity, Equity, Inclusion) Dashboards
+  entity DiversityAnalytics {
+    doc = "Аналитика разнообразия, справедливости и инклюзивности"
+    pk = id
+    
+    # Период анализа
+    analysis_date : Date(required, default=today())
+    
+    # Привязка
+    legal_entity : Company(1)
+    department : Department(0..1)
+    
+    # Общая численность
+    total_headcount : Int(min=0, required)
+    
+    # Гендерное разнообразие
+    male_count : Int(min=0, default=0)
+    female_count : Int(min=0, default=0)
+    other_gender_count : Int(min=0, default=0)
+    not_specified_gender_count : Int(min=0, default=0)
+    
+    # Гендерные проценты
+    male_percentage : Decimal(5,2, calc=male_count / total_headcount * 100)
+    female_percentage : Decimal(5,2, calc=female_count / total_headcount * 100)
+    
+    # Возрастное разнообразие
+    under_30_count : Int(min=0, default=0)
+    age_30_39_count : Int(min=0, default=0)
+    age_40_49_count : Int(min=0, default=0)
+    age_50_59_count : Int(min=0, default=0)
+    over_60_count : Int(min=0, default=0)
+    
+    # Средний возраст
+    average_age : Decimal(4,2, min=0, default=0)
+    
+    # Этническое разнообразие (если применимо)
+    ethnicity_breakdown : Json
+    
+    # Разнообразие по стажу
+    tenure_breakdown : Json
+    
+    # Образовательное разнообразие
+    education_breakdown : Json
+    
+    # Руководящие позиции
+    leadership_total : Int(min=0, default=0)
+    leadership_male : Int(min=0, default=0)
+    leadership_female : Int(min=0, default=0)
+    leadership_diversity_ratio : Decimal(5,2, calc=leadership_female / leadership_total * 100)
+    
+    # Разнообразие по грейдам
+    by_grade : Json # Разбивка по грейдам
+    by_job_family : Json # Разбивка по семействам должностей
+    
+    # Справедливость в оплате труда
+    gender_pay_gap : Decimal(5,2, min=-100, max=100, default=0) # Процент разрыва
+    pay_equity_analysis : Json # Детальный анализ справедливости оплаты
+    
+    # Инклюзивность
+    inclusion_survey_score : Decimal(4,2, min=0, max=10, default=0)
+    belonging_score : Decimal(4,2, min=0, max=10, default=0)
+    
+    # Найм и продвижение
+    diverse_hire_percentage : Decimal(5,2, min=0, max=100, default=0)
+    diverse_promotion_percentage : Decimal(5,2, min=0, max=100, default=0)
+    
+    # Текучесть по группам
+    turnover_by_gender : Json
+    turnover_by_age : Json
+    turnover_by_ethnicity : Json
+    
+    # ESG показатели
+    esg_diversity_score : Decimal(4,2, min=0, max=100, default=0)
+    
+    # Цели и прогресс
+    diversity_targets : Json # Целевые показатели
+    progress_against_targets : Json # Прогресс по целям
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity PayEquityAnalysis {
+    doc = "Анализ справедливости оплаты труда"
+    pk = id
+    
+    # Основная информация
+    analysis_name : Text(1..200, required)
+    analysis_date : Date(required, default=today())
+    
+    # Привязка
+    legal_entity : Company(1)
+    job_family : JobFamily(0..1)
+    grade : Grade(0..1)
+    
+    # Сравниваемые группы
+    comparison_type : Enum[Gender,Age,Ethnicity,Tenure,Custom] = Gender
+    
+    # Статистические данные
+    group_a_name : Text(max=100, required) # Например "Male"
+    group_a_count : Int(min=1, required)
+    group_a_avg_salary : Money(min=0, required)
+    group_a_median_salary : Money(min=0, required)
+    
+    group_b_name : Text(max=100, required) # Например "Female"
+    group_b_count : Int(min=1, required)
+    group_b_avg_salary : Money(min=0, required)
+    group_b_median_salary : Money(min=0, required)
+    
+    # Расчетные показатели
+    pay_gap_percentage : Decimal(5,2, calc=(group_a_avg_salary - group_b_avg_salary) / group_a_avg_salary * 100)
+    median_pay_gap : Decimal(5,2, calc=(group_a_median_salary - group_b_median_salary) / group_a_median_salary * 100)
+    
+    # Статистическая значимость
+    statistical_significance : Bool = false
+    p_value : Decimal(6,5, min=0, max=1)
+    confidence_level : Decimal(4,2, min=0, max=100, default=95)
+    
+    # Корректировки
+    adjusted_for_performance : Bool = false
+    adjusted_for_experience : Bool = false
+    adjusted_for_education : Bool = false
+    adjusted_pay_gap : Decimal(5,2, default=0)
+    
+    # Рекомендации
+    requires_action : Bool = false
+    recommended_adjustments : Json
+    estimated_cost_to_fix : Money(min=0, default=0)
+    
+    # Валюта
+    currency : Currency(1)
+    
+    # Соответствие требованиям
+    compliance_status : Enum[Compliant,AtRisk,NonCompliant] = Compliant
+    regulatory_notes : Text(max=1000)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  # Действия модуля HR Analytics
+  action GenerateHeadcountSnapshot(legal_entity: Company, snapshot_date: Date, generated_by: User) {
+    # Создание снимка численности
+    snapshot = create_headcount_snapshot(legal_entity, snapshot_date, generated_by)
+    
+    # Расчет основных показателей
+    snapshot.total_headcount = count_active_employees(legal_entity, snapshot_date)
+    snapshot.total_fte = calculate_total_fte(legal_entity, snapshot_date)
+    
+    # Разбивка по типам занятости
+    employment_breakdown = analyze_employment_types(legal_entity, snapshot_date)
+    snapshot.full_time_count = employment_breakdown.full_time
+    snapshot.part_time_count = employment_breakdown.part_time
+    snapshot.contract_count = employment_breakdown.contract
+    
+    # Разбивка по департаментам
+    snapshot.department_breakdown = analyze_by_departments(legal_entity, snapshot_date)
+    
+    # Демографический анализ
+    snapshot.gender_breakdown = analyze_gender_distribution(legal_entity, snapshot_date)
+    snapshot.age_breakdown = analyze_age_distribution(legal_entity, snapshot_date)
+    snapshot.tenure_breakdown = analyze_tenure_distribution(legal_entity, snapshot_date)
+    
+    # Открытые вакансии
+    snapshot.open_vacancies = count_open_vacancies(legal_entity, snapshot_date)
+    
+    # Сравнение с предыдущим периодом
+    previous = get_previous_snapshot(legal_entity, snapshot_date)
+    if previous {
+      snapshot.previous_snapshot = previous
+      snapshot.headcount_change_percentage = calculate_change_percentage(snapshot.total_headcount, previous.total_headcount)
+    }
+    
+    snapshot.is_official = true
+    
+    # Логирование
+    LogHREvent(Custom, null, {
+      "action": "headcount_snapshot_generated",
+      "snapshot_date": snapshot_date,
+      "total_headcount": snapshot.total_headcount,
+      "total_fte": snapshot.total_fte
+    }, snapshot_date)
+    
+    emit Event.HeadcountSnapshotGenerated(snapshot.id, legal_entity.id, snapshot_date)
+  }
+
+  action CalculateRetentionRisk(employee: Employee, assessment_date: Date) {
+    # Создание оценки риска
+    risk_assessment = create_retention_risk(employee, assessment_date)
+    
+    # Анализ факторов риска
+    risk_assessment.tenure_risk = calculate_tenure_risk(employee)
+    risk_assessment.salary_risk = calculate_salary_competitiveness_risk(employee)
+    risk_assessment.performance_risk = calculate_performance_risk(employee)
+    risk_assessment.engagement_risk = calculate_engagement_risk(employee)
+    risk_assessment.manager_risk = calculate_manager_relationship_risk(employee)
+    risk_assessment.career_risk = calculate_career_development_risk(employee)
+    risk_assessment.workload_risk = calculate_workload_risk(employee)
+    
+    # Расчет общего риска (взвешенная сумма)
+    risk_assessment.risk_score = calculate_weighted_risk_score(risk_assessment)
+    
+    # Определение уровня риска
+    if risk_assessment.risk_score >= 80 {
+      risk_assessment.risk_level = Critical
+    } else if risk_assessment.risk_score >= 60 {
+      risk_assessment.risk_level = High
+    } else if risk_assessment.risk_score >= 40 {
+      risk_assessment.risk_level = Medium
+    } else {
+      risk_assessment.risk_level = Low
+    }
+    
+    # ML прогнозирование
+    ml_prediction = predict_departure_probability(employee, risk_assessment)
+    risk_assessment.predicted_departure_probability = ml_prediction.probability
+    risk_assessment.predicted_departure_timeframe = ml_prediction.timeframe
+    risk_assessment.ml_prediction_confidence = ml_prediction.confidence
+    
+    # Генерация рекомендаций по удержанию
+    generate_retention_recommendations(risk_assessment)
+    
+    # Логирование
+    LogHREvent(Custom, employee, {
+      "action": "retention_risk_calculated",
+      "risk_score": risk_assessment.risk_score,
+      "risk_level": risk_assessment.risk_level,
+      "predicted_probability": risk_assessment.predicted_departure_probability
+    }, assessment_date)
+    
+    emit Event.RetentionRiskCalculated(employee.id, risk_assessment.id, risk_assessment.risk_level)
+  }
+
+  action GenerateTurnoverAnalytics(legal_entity: Company, period_start: Date, period_end: Date, generated_by: User) {
+    # Создание аналитики текучести
+    analytics = create_turnover_analytics(legal_entity, period_start, period_end, generated_by)
+    
+    # Расчет основных показателей
+    analytics.starting_headcount = count_employees_at_date(legal_entity, period_start)
+    analytics.ending_headcount = count_employees_at_date(legal_entity, period_end)
+    
+    # Подсчет движений
+    movements = analyze_employee_movements(legal_entity, period_start, period_end)
+    analytics.total_hires = movements.hires
+    analytics.total_terminations = movements.terminations
+    analytics.voluntary_terminations = movements.voluntary_terminations
+    analytics.involuntary_terminations = movements.involuntary_terminations
+    
+    # Анализ причин увольнений
+    analytics.resignation_reasons = analyze_resignation_reasons(legal_entity, period_start, period_end)
+    
+    # Разбивка по категориям
+    analytics.turnover_by_department = analyze_turnover_by_department(legal_entity, period_start, period_end)
+    analytics.turnover_by_grade = analyze_turnover_by_grade(legal_entity, period_start, period_end)
+    analytics.turnover_by_tenure = analyze_turnover_by_tenure(legal_entity, period_start, period_end)
+    
+    # Расчет стоимости
+    analytics.average_replacement_cost = calculate_average_replacement_cost(legal_entity)
+    
+    # Прогнозирование
+    analytics.predicted_turnover_next_period = predict_next_period_turnover(legal_entity, analytics)
+    analytics.high_risk_employees_count = count_high_risk_employees(legal_entity)
+    
+    # Бенчмаркинг
+    analytics.industry_average_turnover = get_industry_benchmark_turnover(legal_entity.industry)
+    analytics.market_comparison = compare_to_market(analytics.total_turnover_rate, analytics.industry_average_turnover)
+    
+    emit Event.TurnoverAnalyticsGenerated(analytics.id, legal_entity.id, analytics.total_turnover_rate)
+  }
+
+  action GenerateDiversityAnalytics(legal_entity: Company, analysis_date: Date, generated_by: User) {
+    # Создание аналитики разнообразия
+    analytics = create_diversity_analytics(legal_entity, analysis_date, generated_by)
+    
+    # Расчет гендерного разнообразия
+    gender_data = analyze_gender_diversity(legal_entity, analysis_date)
+    analytics.male_count = gender_data.male
+    analytics.female_count = gender_data.female
+    analytics.other_gender_count = gender_data.other
+    analytics.total_headcount = gender_data.total
+    
+    # Возрастное разнообразие
+    age_data = analyze_age_diversity(legal_entity, analysis_date)
+    analytics.under_30_count = age_data.under_30
+    analytics.age_30_39_count = age_data.age_30_39
+    analytics.age_40_49_count = age_data.age_40_49
+    analytics.age_50_59_count = age_data.age_50_59
+    analytics.over_60_count = age_data.over_60
+    analytics.average_age = age_data.average_age
+    
+    # Анализ руководящих позиций
+    leadership_data = analyze_leadership_diversity(legal_entity, analysis_date)
+    analytics.leadership_total = leadership_data.total
+    analytics.leadership_male = leadership_data.male
+    analytics.leadership_female = leadership_data.female
+    
+    # Разнообразие по грейдам и семействам должностей
+    analytics.by_grade = analyze_diversity_by_grade(legal_entity, analysis_date)
+    analytics.by_job_family = analyze_diversity_by_job_family(legal_entity, analysis_date)
+    
+    # Анализ справедливости оплаты
+    pay_equity = analyze_gender_pay_equity(legal_entity, analysis_date)
+    analytics.gender_pay_gap = pay_equity.pay_gap_percentage
+    analytics.pay_equity_analysis = pay_equity.detailed_analysis
+    
+    # Показатели найма и продвижения
+    hiring_data = analyze_diverse_hiring(legal_entity, analysis_date)
+    analytics.diverse_hire_percentage = hiring_data.diverse_percentage
+    
+    promotion_data = analyze_diverse_promotions(legal_entity, analysis_date)
+    analytics.diverse_promotion_percentage = promotion_data.diverse_percentage
+    
+    # Анализ текучести по группам
+    analytics.turnover_by_gender = analyze_turnover_by_gender(legal_entity, analysis_date)
+    analytics.turnover_by_age = analyze_turnover_by_age(legal_entity, analysis_date)
+    
+    # ESG скоринг
+    analytics.esg_diversity_score = calculate_esg_diversity_score(analytics)
+    
+    # Прогресс по целям
+    targets = get_diversity_targets(legal_entity)
+    analytics.diversity_targets = targets
+    analytics.progress_against_targets = calculate_progress_against_targets(analytics, targets)
+    
+    emit Event.DiversityAnalyticsGenerated(analytics.id, legal_entity.id, analytics.esg_diversity_score)
+  }
+
+  # UI Forms
+  form WorkforcePlanForm for WorkforcePlan layout=2col {
+    group "Основная информация" {
+      plan_name, description
+      plan_year, plan_quarter
+      legal_entity, department
+    }
+    
+    group "Текущее состояние" {
+      current_headcount, current_fte
+      current_salary_cost
+    }
+    
+    group "Планируемые показатели" {
+      target_headcount, target_fte
+      planned_salary_cost
+    }
+    
+    group "Изменения" {
+      planned_hires, planned_terminations
+      planned_transfers_in, planned_transfers_out
+    }
+    
+    group "Статус" {
+      plan_status
+    }
+  }
+
+  form SalaryBenchmarkForm for SalaryBenchmark layout=2col {
+    group "Основная информация" {
+      benchmark_name, benchmark_date
+      position, job_family, grade
+    }
+    
+    group "Источник данных" {
+      market_data_source, sample_size
+      geographic_scope, industry_scope
+    }
+    
+    group "Рыночные данные" {
+      market_p10, market_p25, market_p50
+      market_p75, market_p90, market_average
+    }
+    
+    group "Наши данные" {
+      our_average_salary, our_min_salary, our_max_salary
+    }
+    
+    group "Рекомендации" {
+      recommended_adjustment, adjustment_rationale
+    }
+  }
+
+  list HeadcountSnapshotList columns={snapshot_date,legal_entity.name,total_headcount,total_fte,headcount_change,headcount_change_percentage,is_official}
+       filters={legal_entity,snapshot_date,is_official}
+       sort=snapshot_date desc
+       page=25
+
+  list TurnoverAnalyticsList columns={legal_entity.name,analysis_period_start,analysis_period_end,total_turnover_rate,voluntary_turnover_rate,retention_rate,total_turnover_cost}
+       filters={legal_entity,analysis_period_start,period_type}
+       sort=analysis_period_start desc
+       page=25
+
+  list EmployeeRetentionRiskList columns={employee.full_name,assessment_date,risk_score,risk_level,predicted_departure_probability,predicted_departure_timeframe}
+       filters={employee,risk_level,assessment_date}
+       sort=risk_score desc
+       page=50
+
+  list DiversityAnalyticsList columns={legal_entity.name,analysis_date,total_headcount,female_percentage,leadership_diversity_ratio,gender_pay_gap,esg_diversity_score}
+       filters={legal_entity,analysis_date}
+       sort=analysis_date desc
+       page=25
+
+  list CompensationAnalyticsList columns={legal_entity.name,analysis_period,total_payroll_cost,average_total_comp,cost_per_fte,payroll_as_percent_of_revenue}
+       filters={legal_entity,analysis_period,period_type}
+       sort=analysis_period desc
+       page=25
+} 

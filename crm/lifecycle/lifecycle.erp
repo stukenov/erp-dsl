@@ -1,0 +1,292 @@
+module LifecycleAutomation {
+  doc = "Lifecycle Automation & RevOps - автоматизация жизненного цикла клиентов"
+
+  entity CustomerJourney {
+    doc = "Путь клиента"
+    pk = id
+    
+    journey_name : Text(1..200, required)
+    description : Text(max=1000)
+    
+    # Триггер запуска
+    trigger_event : Enum[SignUp,LeadCreated,OpportunityWon,ContractSigned,Custom] = SignUp
+    trigger_conditions : Json
+    
+    # Шаги пути
+    steps : JourneyStep*
+    
+    # Статус
+    is_active : Bool = true
+    
+    # Статистика
+    total_enrollments : Int(default=0)
+    completed_journeys : Int(default=0)
+    completion_rate : Decimal(5,2, calc=completed_journeys / total_enrollments * 100)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity JourneyStep {
+    doc = "Шаг в пути клиента"
+    pk = id
+    
+    journey : CustomerJourney(1, backref=steps, cascade)
+    
+    step_name : Text(1..200, required)
+    step_order : Int(min=1, required)
+    
+    # Тип действия
+    action_type : Enum[SendEmail,CreateTask,UpdateField,Wait,Webhook,Custom] = SendEmail
+    
+    # Настройки действия
+    action_config : Json(required)
+    
+    # Условия выполнения
+    execution_conditions : Json
+    
+    # Задержка
+    delay_days : Int(min=0, default=0)
+    delay_hours : Int(min=0, max=23, default=0)
+    
+    # Статус
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity JourneyEnrollment {
+    doc = "Участие в пути клиента"
+    pk = id
+    
+    journey : CustomerJourney(1)
+    person : Person(0..1)
+    account : Account(0..1)
+    
+    # Статус
+    status : Enum[Active,Completed,Paused,Failed] = Active
+    
+    # Прогресс
+    current_step : JourneyStep(0..1)
+    completed_steps : Int(default=0)
+    
+    # Даты
+    enrolled_date : DateTime(auto_create)
+    completed_date : DateTime
+    
+    # Выполненные шаги
+    executions : StepExecution*
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity StepExecution {
+    doc = "Выполнение шага пути"
+    pk = id
+    
+    enrollment : JourneyEnrollment(1, backref=executions, cascade)
+    step : JourneyStep(1)
+    
+    # Статус
+    status : Enum[Pending,InProgress,Completed,Failed,Skipped] = Pending
+    
+    # Время выполнения
+    scheduled_at : DateTime(required)
+    executed_at : DateTime
+    
+    # Результат
+    result_data : Json
+    error_message : Text(max=1000)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity RenewalAlert {
+    doc = "Напоминания о продлении"
+    pk = id
+    
+    contract : Contract(1)
+    
+    # Тип напоминания
+    alert_type : Enum[90Days,60Days,30Days,7Days,Expired] = 90Days
+    
+    # Статус
+    status : Enum[Pending,Sent,Acknowledged,Dismissed] = Pending
+    
+    # Даты
+    alert_date : Date(required)
+    sent_date : DateTime
+    
+    # Ответственный
+    assigned_to : User(1)
+    
+    # Действия
+    actions_taken : Text[]
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity RevenueRecognition {
+    doc = "Признание выручки (связь с Finance)"
+    pk = id
+    
+    opportunity : Opportunity(1)
+    
+    # Суммы
+    total_contract_value : Money(required, min=0)
+    recognized_revenue : Money(default=0)
+    deferred_revenue : Money(calc=total_contract_value - recognized_revenue)
+    
+    # Расписание признания
+    recognition_schedule : Enum[Immediate,Monthly,Quarterly,Custom] = Monthly
+    recognition_start_date : Date(required)
+    recognition_end_date : Date(required)
+    
+    # Связь с GL
+    revenue_account : Account(1)
+    deferred_revenue_account : Account(1)
+    
+    # Статус
+    status : Enum[Draft,Active,Completed] = Draft
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Действия
+  action EnrollInJourney(journey: CustomerJourney, person: Person, account: Account) {
+    # Проверка условий триггера
+    if !evaluate_trigger_conditions(journey, person, account) {
+      return
+    }
+    
+    # Создание записи участия
+    enrollment = create_journey_enrollment(journey, person, account)
+    
+    # Запуск первого шага
+    first_step = journey.steps.orderBy(step_order).first()
+    if first_step {
+      schedule_step_execution(enrollment, first_step)
+    }
+    
+    journey.total_enrollments += 1
+    
+    emit Event.JourneyEnrollmentCreated(enrollment.id, journey.id)
+  }
+
+  action ExecuteJourneyStep(execution: StepExecution) when execution.status == Pending {
+    execution.status = InProgress
+    execution.executed_at = now()
+    
+    step = execution.step
+    enrollment = execution.enrollment
+    
+    try {
+      if step.action_type == SendEmail {
+        send_journey_email(enrollment, step.action_config)
+      } else if step.action_type == CreateTask {
+        create_journey_task(enrollment, step.action_config)
+      } else if step.action_type == UpdateField {
+        update_crm_field(enrollment, step.action_config)
+      } else if step.action_type == Webhook {
+        call_webhook(enrollment, step.action_config)
+      }
+      
+      execution.status = Completed
+      enrollment.completed_steps += 1
+      
+      # Запуск следующего шага
+      next_step = get_next_journey_step(step)
+      if next_step {
+        schedule_step_execution(enrollment, next_step)
+      } else {
+        # Путь завершён
+        enrollment.status = Completed
+        enrollment.completed_date = now()
+        step.journey.completed_journeys += 1
+      }
+      
+    } catch error {
+      execution.status = Failed
+      execution.error_message = error.message
+    }
+    
+    emit Event.JourneyStepExecuted(execution.id, execution.status)
+  }
+
+  action CreateRenewalAlerts(contract: Contract) {
+    renewal_date = contract.end_date
+    
+    # 90 дней до окончания
+    create_renewal_alert(contract, 90Days, renewal_date - 90.days)
+    
+    # 60 дней до окончания  
+    create_renewal_alert(contract, 60Days, renewal_date - 60.days)
+    
+    # 30 дней до окончания
+    create_renewal_alert(contract, 30Days, renewal_date - 30.days)
+    
+    # 7 дней до окончания
+    create_renewal_alert(contract, 7Days, renewal_date - 7.days)
+    
+    emit Event.RenewalAlertsCreated(contract.id)
+  }
+
+  action RecognizeRevenue(recognition: RevenueRecognition) when recognition.status == Active {
+    # Расчёт суммы для признания в текущем периоде
+    recognition_amount = calculate_monthly_recognition(recognition)
+    
+    # Создание проводки
+    entry = create_journal_entry(
+      debit_account: recognition.deferred_revenue_account,
+      credit_account: recognition.revenue_account,
+      amount: recognition_amount,
+      description: "Revenue recognition for " + recognition.opportunity.opportunity_name
+    )
+    
+    # Обновление признанной выручки
+    recognition.recognized_revenue += recognition_amount
+    
+    # Проверка завершения
+    if recognition.recognized_revenue >= recognition.total_contract_value {
+      recognition.status = Completed
+    }
+    
+    emit Event.RevenueRecognized(recognition.id, recognition_amount)
+  }
+
+  # UI Forms
+  form CustomerJourneyForm for CustomerJourney layout=1col {
+    group "Основная информация" {
+      journey_name, description
+      trigger_event, trigger_conditions
+    }
+    
+    group "Шаги пути" {
+      steps # Табличная часть
+    }
+  }
+
+  form RenewalAlertForm for RenewalAlert layout=2col {
+    group "Основная информация" {
+      contract, alert_type
+      alert_date, assigned_to
+    }
+    
+    group "Статус" {
+      status, sent_date
+      actions_taken
+    }
+  }
+
+  list CustomerJourneyList columns={journey_name,trigger_event,total_enrollments,completion_rate,is_active}
+       filters={trigger_event,is_active,created_by}
+       sort=created_at desc
+       page=25
+
+  list RenewalAlertList columns={contract.contract_name,alert_type,alert_date,status,assigned_to.name}
+       filters={alert_type,status,assigned_to,alert_date}
+       sort=alert_date asc
+       page=25
+} 

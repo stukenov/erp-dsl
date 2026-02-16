@@ -1,0 +1,768 @@
+module LeadCaptureScoring {
+  doc = "Lead Capture & Scoring - захват и квалификация лидов"
+
+  # Form Builder
+  entity LeadForm {
+    doc = "Формы для захвата лидов"
+    pk = id
+    
+    # Основные данные
+    form_name : Text(1..200, required)
+    form_title : Text(1..300, required)
+    description : Text(max=1000)
+    
+    # Настройки формы
+    form_type : Enum[Contact,Newsletter,Demo,Download,Event,Custom] = Contact
+    
+    # Дизайн и стиль
+    theme : Enum[Light,Dark,Brand,Custom] = Brand
+    custom_css : Text(max=10000)
+    
+    # Поля формы
+    fields : LeadFormField*
+    
+    # Настройки отправки
+    submit_button_text : Text(max=100, default="Отправить")
+    success_message : Text(max=500, default="Спасибо! Мы свяжемся с вами в ближайшее время.")
+    redirect_url : URL
+    
+    # Защита от спама
+    enable_recaptcha : Bool = true
+    recaptcha_site_key : Text(max=200)
+    enable_honeypot : Bool = true
+    
+    # Интеграции
+    webhook_url : URL
+    email_notifications : Email[]
+    
+    # UTM и трекинг
+    track_utm : Bool = true
+    google_analytics_id : Text(max=50)
+    facebook_pixel_id : Text(max=50)
+    
+    # Настройки лидов
+    default_lead_source : Enum[Website,Referral,Social,Email,Phone,Event,Advertisement,Partner,Other] = Website
+    auto_assign : Bool = true
+    assignment_rule : LeadAssignmentRule(0..1)
+    
+    # Статус
+    is_active : Bool = true
+    is_published : Bool = false
+    
+    # Статистика
+    total_submissions : Int(default=0)
+    successful_submissions : Int(default=0)
+    spam_submissions : Int(default=0)
+    conversion_rate : Decimal(5,2, calc=successful_submissions / total_submissions * 100)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity LeadFormField {
+    doc = "Поля формы захвата лидов"
+    pk = id
+    
+    form : LeadForm(1, backref=fields, cascade)
+    
+    # Основные свойства
+    field_name : Text(1..100, required)
+    field_label : Text(1..200, required)
+    field_type : Enum[Text,Email,Phone,Number,Textarea,Select,Checkbox,Radio,Date,File] = Text
+    
+    # Валидация
+    is_required : Bool = false
+    min_length : Int(min=0)
+    max_length : Int(min=0)
+    validation_pattern : Text(max=500) # Regex
+    validation_message : Text(max=200)
+    
+    # Настройки отображения
+    placeholder : Text(max=200)
+    help_text : Text(max=500)
+    order_index : Int(min=0, default=0)
+    
+    # Для Select/Radio
+    options : Text[] # Варианты выбора
+    
+    # Маппинг в CRM
+    crm_field_mapping : Text(max=100) # Поле в Person/Account
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity LeadFormSubmission {
+    doc = "Отправки форм лидов"
+    pk = id
+    
+    form : LeadForm(1)
+    
+    # Данные отправки
+    submission_data : Json(required)
+    
+    # Метаданные
+    ip_address : Text(max=45)
+    user_agent : Text(max=1000)
+    referer_url : URL
+    
+    # UTM метки
+    utm_source : Text(max=100)
+    utm_medium : Text(max=100)
+    utm_campaign : Text(max=100)
+    utm_term : Text(max=100)
+    utm_content : Text(max=100)
+    
+    # Геолокация
+    country_code : Code(2)
+    region : Text(max=100)
+    city : Text(max=100)
+    
+    # Статус обработки
+    status : Enum[Pending,Processed,Spam,Failed] = Pending
+    
+    # Результат обработки
+    created_person : Person(0..1)
+    created_account : Account(0..1)
+    error_message : Text(max=1000)
+    
+    # Защита от спама
+    recaptcha_score : Decimal(3,2, min=0, max=1)
+    spam_score : Decimal(3,2, min=0, max=1)
+    is_spam : Bool = false
+    
+    created_at : DateTime(auto_create)
+    processed_at : DateTime
+  }
+
+  # Inbound API
+  entity APIEndpoint {
+    doc = "API endpoints для приёма лидов"
+    pk = id
+    
+    # Основные данные
+    endpoint_name : Text(1..100, required)
+    endpoint_path : Text(1..200, required) # /api/leads/create
+    
+    # Аутентификация
+    auth_required : Bool = true
+    auth_type : Enum[ApiKey,Bearer,Basic,OAuth] = ApiKey
+    
+    # Настройки
+    rate_limit_per_hour : Int(min=1, max=10000, default=1000)
+    max_payload_size_mb : Int(min=1, max=100, default=10)
+    
+    # Обработка данных
+    field_mapping : Json # Маппинг полей API → CRM
+    validation_rules : Json # Правила валидации
+    
+    # Обогащение
+    enable_enrichment : Bool = true
+    
+    # Назначение лидов
+    auto_assign : Bool = true
+    assignment_rule : LeadAssignmentRule(0..1)
+    default_owner : User(0..1)
+    
+    # Статус
+    is_active : Bool = true
+    
+    # Статистика
+    total_requests : Int(default=0)
+    successful_requests : Int(default=0)
+    failed_requests : Int(default=0)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity BulkImport {
+    doc = "Массовый импорт лидов"
+    pk = id
+    
+    # Основные данные
+    import_name : Text(1..200, required)
+    import_type : Enum[CSV,Excel,SFTP,Zapier] = CSV
+    
+    # Файл импорта
+    import_file : Attachment(0..1)
+    
+    # SFTP настройки
+    sftp_host : Text(max=200)
+    sftp_username : Text(max=100)
+    sftp_path : Text(max=500)
+    
+    # Маппинг полей
+    field_mapping : Json(required)
+    
+    # Настройки обработки
+    skip_duplicates : Bool = true
+    duplicate_check_fields : Text[] # Поля для проверки дубликатов
+    
+    # Обогащение
+    enable_enrichment : Bool = false
+    
+    # Назначение
+    auto_assign : Bool = false
+    assignment_rule : LeadAssignmentRule(0..1)
+    default_owner : User(0..1)
+    
+    # Статус
+    status : Enum[Pending,Processing,Completed,Failed] = Pending
+    
+    # Результаты
+    total_records : Int(default=0)
+    processed_records : Int(default=0)
+    created_leads : Int(default=0)
+    updated_leads : Int(default=0)
+    skipped_records : Int(default=0)
+    failed_records : Int(default=0)
+    
+    # Время выполнения
+    started_at : DateTime
+    completed_at : DateTime
+    
+    # Ошибки
+    error_log : Text(max=10000)
+    
+    created_at : DateTime(auto_create)
+    created_by : User(1)
+  }
+
+  # Enrichment
+  entity EnrichmentProvider {
+    doc = "Провайдеры обогащения данных"
+    pk = id
+    
+    # Основные данные
+    provider_name : Text(1..100, required)
+    provider_type : Enum[Email,Company,Social,Phone,All] = All
+    
+    # API настройки
+    api_endpoint : URL(required)
+    api_key : Text(max=500)
+    rate_limit_per_minute : Int(min=1, max=1000, default=60)
+    
+    # Поддерживаемые данные
+    supported_inputs : Enum[Email,Phone,Domain,CompanyName,LinkedIn][]
+    supported_outputs : Enum[FullName,JobTitle,Company,Industry,Location,Social][]
+    
+    # Стоимость
+    cost_per_enrichment : Money(min=0)
+    
+    # Качество
+    accuracy_score : Decimal(3,2, min=0, max=1, default=0.8)
+    
+    # Статус
+    is_active : Bool = true
+    
+    # Статистика
+    total_requests : Int(default=0)
+    successful_requests : Int(default=0)
+    failed_requests : Int(default=0)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity EnrichmentRequest {
+    doc = "Запросы на обогащение данных"
+    pk = id
+    
+    person : Person(1)
+    provider : EnrichmentProvider(1)
+    
+    # Входные данные
+    input_data : Json(required)
+    
+    # Результат
+    enriched_data : Json
+    confidence_score : Decimal(3,2, min=0, max=1)
+    
+    # Статус
+    status : Enum[Pending,Processing,Completed,Failed] = Pending
+    
+    # Время
+    requested_at : DateTime(auto_create)
+    completed_at : DateTime
+    
+    # Стоимость
+    cost : Money(min=0, default=0)
+    
+    # Ошибка
+    error_message : Text(max=1000)
+    
+    created_at : DateTime(auto_create)
+    created_by : User(1)
+  }
+
+  # Scoring Engine
+  entity ScoringModel {
+    doc = "Модели скоринга лидов"
+    pk = id
+    
+    # Основные данные
+    model_name : Text(1..100, required)
+    model_type : Enum[RuleBased,MachineLearning,Hybrid] = RuleBased
+    description : Text(max=1000)
+    
+    # ML модель
+    model_algorithm : Enum[XGBoost,RandomForest,LogisticRegression,NeuralNetwork]
+    model_file : Attachment(0..1) # Сериализованная модель
+    
+    # Правила (для rule-based)
+    scoring_rules : ScoringRule*
+    
+    # Настройки
+    max_score : Int(min=1, max=1000, default=100)
+    min_score : Int(min=0, default=0)
+    
+    # Обновление модели
+    last_trained : DateTime
+    training_frequency : Enum[Daily,Weekly,Monthly] = Weekly
+    auto_retrain : Bool = true
+    
+    # Производительность
+    accuracy : Decimal(5,2, min=0, max=100)
+    precision : Decimal(5,2, min=0, max=100)
+    recall : Decimal(5,2, min=0, max=100)
+    
+    # Статус
+    is_active : Bool = true
+    is_default : Bool = false
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity ScoringRule {
+    doc = "Правила скоринга"
+    pk = id
+    
+    model : ScoringModel(1, backref=scoring_rules, cascade)
+    
+    # Правило
+    rule_name : Text(1..100, required)
+    condition : Text(1..1000, required) # Условие в виде формулы
+    score_impact : Int(min=-100, max=100, required) # Влияние на скор
+    
+    # Вес правила
+    weight : Decimal(3,2, min=0, max=1, default=1.0)
+    
+    # Категория
+    category : Enum[Demographic,Behavioral,Firmographic,Engagement,Source] = Behavioral
+    
+    # Статус
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity ScoreHistory {
+    doc = "История изменения скоров лидов"
+    pk = id
+    
+    person : Person(1)
+    model : ScoringModel(1)
+    
+    # Скоры
+    old_score : Int(min=0, max=1000)
+    new_score : Int(min=0, max=1000, required)
+    score_change : Int(calc=new_score - old_score)
+    
+    # Причина изменения
+    change_reason : Text(max=500)
+    triggered_rules : Text[] # Правила, которые сработали
+    
+    # Время
+    scored_at : DateTime(auto_create)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Routing Rules
+  entity LeadAssignmentRule {
+    doc = "Правила назначения лидов"
+    pk = id
+    
+    # Основные данные
+    rule_name : Text(1..100, required)
+    description : Text(max=500)
+    priority : Int(min=1, max=100, default=50)
+    
+    # Условия срабатывания
+    conditions : Json(required) # Условия в формате JSON
+    
+    # Тип назначения
+    assignment_type : Enum[RoundRobin,Territory,NamedAccount,HighestScore,Random] = RoundRobin
+    
+    # Пользователи для назначения
+    assignees : User[]
+    
+    # Территориальное назначение
+    territories : Territory[]
+    
+    # Именованные аккаунты
+    named_accounts : Account[]
+    
+    # Настройки Round Robin
+    current_assignee_index : Int(min=0, default=0)
+    
+    # Ограничения
+    max_leads_per_day : Int(min=0)
+    max_leads_per_user : Int(min=0)
+    
+    # Время работы
+    working_hours_start : Time(default="09:00")
+    working_hours_end : Time(default="18:00")
+    working_days : Enum[Monday,Tuesday,Wednesday,Thursday,Friday,Saturday,Sunday][]
+    timezone : Text(max=50, default="UTC")
+    
+    # Статус
+    is_active : Bool = true
+    
+    # Статистика
+    total_assignments : Int(default=0)
+    successful_assignments : Int(default=0)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity LeadAssignment {
+    doc = "История назначений лидов"
+    pk = id
+    
+    person : Person(1)
+    rule : LeadAssignmentRule(1)
+    assigned_to : User(1)
+    
+    # Причина назначения
+    assignment_reason : Text(max=500)
+    
+    # Время
+    assigned_at : DateTime(auto_create)
+    
+    # Статус
+    status : Enum[Active,Reassigned,Completed] = Active
+    
+    created_at : DateTime(auto_create)
+    created_by : User(1)
+  }
+
+  # Действия модуля Lead Capture & Scoring
+  action ProcessFormSubmission(form: LeadForm, submission_data: Json, meta_data: Json) {
+    # Создание записи отправки
+    submission = create_form_submission(form, submission_data, meta_data)
+    
+    # Проверка на спам
+    if form.enable_recaptcha && meta_data.recaptcha_score < 0.5 {
+      submission.is_spam = true
+      submission.status = Spam
+      form.spam_submissions += 1
+      return
+    }
+    
+    # Создание или обновление персоны
+    person = create_or_update_person_from_form(submission_data, form.field_mapping)
+    person.lead_source = form.default_lead_source
+    
+    # Обогащение данных
+    if has_enrichment_providers() {
+      enrich_person_data(person)
+    }
+    
+    # Скоринг
+    calculate_lead_score(person)
+    
+    # Назначение
+    if form.auto_assign && form.assignment_rule {
+      assign_lead(person, form.assignment_rule)
+    }
+    
+    # Создание события активности
+    CreateActivityEvent(LeadCreated, person, person.primary_account, {
+      "source": "form_submission",
+      "form_name": form.form_name,
+      "utm_source": submission.utm_source,
+      "utm_campaign": submission.utm_campaign
+    })
+    
+    submission.created_person = person
+    submission.status = Processed
+    form.successful_submissions += 1
+    
+    emit Event.LeadCaptured(person.id, form.id)
+  }
+
+  action EnrichPersonData(person: Person, provider: EnrichmentProvider) {
+    # Создание запроса на обогащение
+    request = create_enrichment_request(person, provider)
+    
+    # Подготовка входных данных
+    input_data = prepare_enrichment_input(person, provider.supported_inputs)
+    request.input_data = input_data
+    
+    # Вызов API провайдера
+    api_result = call_enrichment_api(provider, input_data)
+    
+    if api_result.success {
+      # Обработка результата
+      enriched_data = api_result.data
+      request.enriched_data = enriched_data
+      request.confidence_score = api_result.confidence
+      request.status = Completed
+      
+      # Применение обогащённых данных к персоне
+      apply_enriched_data(person, enriched_data, provider.supported_outputs)
+      
+      # Пересчёт скора
+      calculate_lead_score(person)
+      
+      emit Event.PersonEnriched(person.id, provider.id)
+      
+    } else {
+      request.status = Failed
+      request.error_message = api_result.error
+      
+      emit Event.EnrichmentFailed(person.id, provider.id, api_result.error)
+    }
+    
+    request.completed_at = now()
+    provider.total_requests += 1
+    if api_result.success {
+      provider.successful_requests += 1
+    } else {
+      provider.failed_requests += 1
+    }
+  }
+
+  action CalculateLeadScore(person: Person, model: ScoringModel) {
+    old_score = person.lead_score
+    
+    if model.model_type == RuleBased {
+      # Применение правил скоринга
+      total_score = 0
+      triggered_rules = []
+      
+      for rule in model.scoring_rules.where(is_active) {
+        if evaluate_condition(rule.condition, person) {
+          total_score += rule.score_impact * rule.weight
+          triggered_rules.add(rule.rule_name)
+        }
+      }
+      
+      # Нормализация скора
+      new_score = clamp(total_score, model.min_score, model.max_score)
+      
+    } else if model.model_type == MachineLearning {
+      # Использование ML модели
+      features = extract_features(person)
+      new_score = predict_score(model.model_file, features)
+      triggered_rules = ["ML_Model_" + model.model_name]
+    }
+    
+    # Обновление скора
+    person.lead_score = new_score
+    person.last_score_update = now()
+    
+    # Создание записи истории
+    create_score_history(person, model, old_score, new_score, triggered_rules)
+    
+    # Событие для триггеров
+    if new_score >= 70 && old_score < 70 {
+      emit Event.LeadBecameHot(person.id, new_score)
+    } else if new_score < 30 && old_score >= 30 {
+      emit Event.LeadBecomeCold(person.id, new_score)
+    }
+    
+    emit Event.LeadScoreUpdated(person.id, old_score, new_score)
+  }
+
+  action AssignLead(person: Person, rule: LeadAssignmentRule) {
+    # Проверка условий
+    if !evaluate_assignment_conditions(person, rule.conditions) {
+      return
+    }
+    
+    # Проверка рабочего времени
+    if !is_working_hours(rule.working_hours_start, rule.working_hours_end, rule.timezone) {
+      # Отложить назначение
+      schedule_assignment(person, rule, get_next_working_hour(rule))
+      return
+    }
+    
+    assigned_user = null
+    
+    if rule.assignment_type == RoundRobin {
+      assigned_user = get_next_round_robin_user(rule)
+      
+    } else if rule.assignment_type == Territory {
+      territory = determine_territory(person)
+      if territory && rule.territories.contains(territory) {
+        assigned_user = territory.territory_manager
+      }
+      
+    } else if rule.assignment_type == NamedAccount {
+      if person.primary_account && rule.named_accounts.contains(person.primary_account) {
+        assigned_user = person.primary_account.owner
+      }
+      
+    } else if rule.assignment_type == HighestScore {
+      assigned_user = get_user_with_lowest_load(rule.assignees)
+    }
+    
+    if assigned_user {
+      # Проверка лимитов
+      if check_assignment_limits(assigned_user, rule) {
+        person.owner = assigned_user
+        
+        # Создание записи назначения
+        create_assignment_record(person, rule, assigned_user)
+        
+        # Уведомление пользователя
+        notify_user_about_new_lead(assigned_user, person)
+        
+        rule.total_assignments += 1
+        rule.successful_assignments += 1
+        
+        emit Event.LeadAssigned(person.id, assigned_user.id, rule.id)
+      }
+    }
+  }
+
+  action ProcessBulkImport(import: BulkImport) when import.status == Pending {
+    import.status = Processing
+    import.started_at = now()
+    
+    try {
+      # Чтение данных
+      raw_data = read_import_data(import)
+      import.total_records = raw_data.count()
+      
+      for record in raw_data {
+        # Маппинг полей
+        mapped_data = apply_field_mapping(record, import.field_mapping)
+        
+        # Проверка дубликатов
+        if import.skip_duplicates {
+          existing_person = find_duplicate_person(mapped_data, import.duplicate_check_fields)
+          if existing_person {
+            import.skipped_records += 1
+            continue
+          }
+        }
+        
+        # Создание или обновление персоны
+        person = create_or_update_person_from_import(mapped_data)
+        
+        # Обогащение если включено
+        if import.enable_enrichment {
+          enrich_person_data(person)
+        }
+        
+        # Назначение
+        if import.auto_assign {
+          if import.assignment_rule {
+            assign_lead(person, import.assignment_rule)
+          } else if import.default_owner {
+            person.owner = import.default_owner
+          }
+        }
+        
+        # Скоринг
+        calculate_lead_score(person)
+        
+        import.created_leads += 1
+        import.processed_records += 1
+        
+        # Создание события активности
+        CreateActivityEvent(LeadCreated, person, person.primary_account, {
+          "source": "bulk_import",
+          "import_name": import.import_name
+        })
+      }
+      
+      import.status = Completed
+      
+    } catch error {
+      import.status = Failed
+      import.error_log = error.message
+    }
+    
+    import.completed_at = now()
+    
+    emit Event.BulkImportCompleted(import.id, import.status)
+  }
+
+  # UI Forms
+  form LeadFormForm for LeadForm layout=1col {
+    group "Основная информация" {
+      form_name, form_title, description
+      form_type, theme
+    }
+    
+    group "Поля формы" {
+      fields # Табличная часть
+    }
+    
+    group "Настройки отправки" {
+      submit_button_text, success_message
+      redirect_url, webhook_url
+    }
+    
+    group "Защита от спама" collapsible {
+      enable_recaptcha, recaptcha_site_key
+      enable_honeypot
+    }
+    
+    group "Трекинг" collapsible {
+      track_utm, google_analytics_id
+      facebook_pixel_id
+    }
+    
+    group "Обработка лидов" {
+      default_lead_source, auto_assign
+      assignment_rule
+    }
+  }
+
+  form ScoringModelForm for ScoringModel layout=2col {
+    group "Основная информация" {
+      model_name, model_type, description
+      max_score, min_score
+    }
+    
+    group "ML настройки" {
+      model_algorithm, model_file
+      last_trained, training_frequency
+      auto_retrain
+    }
+    
+    group "Производительность" {
+      accuracy, precision, recall
+    }
+    
+    group "Правила скоринга" {
+      scoring_rules # Табличная часть
+    }
+  }
+
+  list LeadFormList columns={form_name,form_type,total_submissions,conversion_rate,is_active}
+       filters={form_type,is_active,created_by}
+       sort=created_at desc
+       page=25
+
+  list LeadFormSubmissionList columns={form.form_name,ip_address,country_code,status,created_at}
+       filters={form,status,is_spam,created_at}
+       sort=created_at desc
+       page=50
+
+  list EnrichmentRequestList columns={person.full_name,provider.provider_name,status,confidence_score,cost}
+       filters={provider,status,requested_at}
+       sort=requested_at desc
+       page=25
+} 

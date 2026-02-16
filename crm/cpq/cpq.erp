@@ -1,0 +1,125 @@
+module QuotationCPQ {
+  doc = "Quotation & CPQ - ценообразование и котировки"
+
+  entity PriceBook {
+    doc = "Прайс-лист"
+    pk = id
+    
+    name : Text(1..200, required)
+    currency : Currency(1)
+    is_active : Bool = true
+    effective_date : Date(required)
+    
+    products : PriceBookEntry*
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity PriceBookEntry {
+    doc = "Позиция в прайс-листе"
+    pk = id
+    
+    price_book : PriceBook(1, backref=products, cascade)
+    product : Product(1)
+    
+    list_price : Money(required, min=0)
+    cost_price : Money(min=0)
+    
+    # Скидки
+    max_discount_percentage : Decimal(5,2, min=0, max=100, default=0)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity Quote {
+    doc = "Коммерческое предложение"
+    pk = id
+    
+    quote_number : Code(auto_seq="Q-{YYYY}-{######}")
+    quote_name : Text(1..200, required)
+    
+    # Связи
+    opportunity : Opportunity(1)
+    account : Account(1)
+    primary_contact : Person(1)
+    
+    # Суммы
+    subtotal : Money(default=0)
+    total_discount : Money(default=0)
+    tax_amount : Money(default=0)
+    total_amount : Money(calc=subtotal - total_discount + tax_amount)
+    
+    # Статус
+    status : Enum[Draft,Sent,Accepted,Rejected,Expired] = Draft
+    
+    # Сроки
+    valid_until : Date(required)
+    
+    # Строки
+    line_items : QuoteLineItem*
+    
+    # Документ
+    quote_document : Attachment(0..1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity QuoteLineItem {
+    doc = "Строка коммерческого предложения"
+    pk = id
+    
+    quote : Quote(1, backref=line_items, cascade)
+    product : Product(1)
+    
+    quantity : Decimal(12,3, min=0, required, default=1)
+    unit_price : Money(required, min=0)
+    discount_percentage : Decimal(5,2, min=0, max=100, default=0)
+    
+    line_total : Money(calc=quantity * unit_price * (1 - discount_percentage/100))
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Действия
+  action CreateQuote(opportunity: Opportunity, quote_data: Json) {
+    quote = create_quote_from_data(opportunity, quote_data)
+    
+    # Генерация PDF
+    generate_quote_document(quote)
+    
+    emit Event.QuoteCreated(quote.id, opportunity.id)
+  }
+
+  action SendQuote(quote: Quote) when quote.status == Draft {
+    # Отправка по email
+    send_quote_email(quote.primary_contact.primary_email, quote)
+    
+    quote.status = Sent
+    
+    emit Event.QuoteSent(quote.id, quote.account.id)
+  }
+
+  # UI Forms
+  form QuoteForm for Quote layout=1col {
+    group "Основная информация" {
+      quote_name, opportunity, account, primary_contact
+      valid_until
+    }
+    
+    group "Строки предложения" {
+      line_items # Табличная часть
+    }
+    
+    group "Итоги" {
+      subtotal, total_discount, tax_amount, total_amount
+    }
+  }
+
+  list QuoteList columns={quote_number,quote_name,account.account_name,total_amount,status,valid_until}
+       filters={status,account,created_by,valid_until}
+       sort=created_at desc
+       page=25
+} 

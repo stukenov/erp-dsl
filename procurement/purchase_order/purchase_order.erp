@@ -1,0 +1,284 @@
+module PurchaseOrderModule {
+  doc = "Purchase Order - модуль заказов на поставку"
+
+  entity PurchaseOrder {
+    doc = "Заказ на поставку"
+    pk = id
+    
+    # Основные данные
+    po_number : Code(auto_seq="PO-{YYYY}-{######}", unique, required)
+    po_title : Text(1..200, required)
+    description : Text(max=2000)
+    
+    # Связи
+    purchase_requisition : PurchaseRequisition(0..1)
+    rfq : RequestForQuotation(0..1)
+    vendor : Vendor(1)
+    company : Company(1)
+    
+    # Суммы
+    subtotal : Money(min=0, default=0)
+    tax_amount : Money(min=0, default=0)
+    total_amount : Money(calc=subtotal + tax_amount)
+    currency : Currency(1)
+    
+    # Даты
+    po_date : Date(auto_create)
+    delivery_date : Date(required)
+    
+    # Условия
+    payment_terms : PaymentTerms(1)
+    incoterms : Enum[EXW,FCA,CPT,CIP,DAT,DAP,DDP,FAS,FOB,CFR,CIF] = FCA
+    delivery_address : Address(required)
+    
+    # Статус
+    status : Enum[Draft,Sent,Acknowledged,InProgress,PartiallyReceived,Received,Invoiced,Closed,Cancelled] = Draft
+    
+    # Версионирование
+    version : Int(default=1)
+    revision_reason : Text(max=1000)
+    
+    # Строки заказа
+    line_items : PurchaseOrderLine*
+    
+    # Получения товаров
+    goods_receipts : GoodsReceipt*
+    
+    # Счета поставщиков
+    vendor_invoices : VendorInvoice*
+    
+    # Изменения
+    change_orders : POChangeOrder*
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity PurchaseOrderLine {
+    doc = "Строка заказа на поставку"
+    pk = id
+    
+    po : PurchaseOrder(1, backref=line_items, cascade)
+    
+    line_number : Int(min=1, required)
+    
+    # Продукт/услуга
+    product : Product(0..1)
+    item_description : Text(1..500, required)
+    
+    # Количество и цены
+    ordered_quantity : Decimal(12,3, min=0, required)
+    received_quantity : Decimal(12,3, min=0, default=0)
+    invoiced_quantity : Decimal(12,3, min=0, default=0)
+    
+    unit_price : Money(required, min=0)
+    line_total : Money(calc=ordered_quantity * unit_price)
+    
+    unit_of_measure : UnitOfMeasure(1)
+    
+    # Налоги
+    tax_code : TaxCode(1)
+    tax_rate : Decimal(5,2, min=0, max=100)
+    tax_amount : Money(calc=line_total * tax_rate / 100)
+    
+    # Сроки
+    delivery_date : Date(required)
+    
+    # Спецификации
+    specifications : Text(max=2000)
+    
+    # Статус
+    line_status : Enum[Open,PartiallyReceived,Received,Invoiced,Closed] = Open
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity POChangeOrder {
+    doc = "Изменение заказа на поставку"
+    pk = id
+    
+    po : PurchaseOrder(1, backref=change_orders, cascade)
+    
+    change_number : Code(auto_seq="CHG-{####}")
+    change_type : Enum[PriceChange,QuantityChange,DateChange,AddLine,RemoveLine,SpecChange] = PriceChange
+    change_reason : Text(1..1000, required)
+    
+    # Изменения
+    old_value : Json
+    new_value : Json
+    
+    # Финансовое влияние
+    amount_change : Money(default=0)
+    
+    # Статус
+    status : Enum[Proposed,Approved,Rejected,Implemented] = Proposed
+    
+    # Workflow
+    requested_by : User(1)
+    approved_by : User(0..1)
+    approval_date : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity POTemplate {
+    doc = "Шаблоны заказов на поставку"
+    pk = id
+    
+    template_name : Text(1..200, required)
+    category : ProcurementCategory(1)
+    vendor : Vendor(0..1)
+    
+    # Настройки по умолчанию
+    default_payment_terms : PaymentTerms(1)
+    default_incoterms : Enum[EXW,FCA,CPT,CIP,DAT,DAP,DDP,FAS,FOB,CFR,CIF] = FCA
+    default_delivery_days : Int(min=1, max=365, default=30)
+    
+    # Шаблон данных
+    template_data : Json(required)
+    
+    is_active : Bool = true
+    usage_count : Int(default=0)
+    
+    created_at : DateTime(auto_create)
+    created_by : User(1)
+  }
+
+  # Действия
+  action CreatePOFromRFQ(rfq: RequestForQuotation, winning_response: VendorResponse) {
+    po = create_purchase_order_from_rfq(rfq, winning_response)
+    po.vendor = winning_response.vendor
+    po.status = Draft
+    
+    # Копирование строк из ответа поставщика
+    for response_line in winning_response.response_lines {
+      create_po_line_from_response(po, response_line)
+    }
+    
+    # Расчёт итогов
+    po.subtotal = sum(po.line_items.line_total)
+    
+    emit Event.POCreatedFromRFQ(po.id, rfq.id, winning_response.vendor.id)
+  }
+
+  action SendPO(po: PurchaseOrder) when po.status == Draft {
+    po.status = Sent
+    po.po_date = today()
+    
+    # Отправка поставщику
+    send_po_to_vendor(po.vendor, po)
+    
+    # Создание события в Procurement Ledger
+    CreateProcurementEvent(POGenerated, po.id, serialize_po_data(po), po.total_amount)
+    
+    emit Event.POSent(po.id, po.vendor.id)
+  }
+
+  action AcknowledgePO(po: PurchaseOrder, vendor: Vendor, acknowledgment_data: Json) when po.status == Sent {
+    po.status = Acknowledged
+    
+    # Обновление сроков доставки если изменились
+    if acknowledgment_data.delivery_date {
+      po.delivery_date = acknowledgment_data.delivery_date
+    }
+    
+    emit Event.POAcknowledged(po.id, vendor.id)
+  }
+
+  action CreateChangeOrder(po: PurchaseOrder, change_type: Enum[PriceChange,QuantityChange], change_data: Json, reason: Text) {
+    change_order = create_po_change_order(po, change_type, change_data, reason)
+    change_order.requested_by = current_user()
+    
+    # Расчёт финансового влияния
+    if change_type == PriceChange {
+      change_order.amount_change = calculate_price_change_impact(po, change_data)
+    } else if change_type == QuantityChange {
+      change_order.amount_change = calculate_quantity_change_impact(po, change_data)
+    }
+    
+    # Запуск workflow согласования если сумма значительная
+    if abs(change_order.amount_change) > get_change_approval_threshold() {
+      start_change_approval_workflow(change_order)
+    } else {
+      change_order.status = Approved
+      implement_change_order(change_order)
+    }
+    
+    emit Event.ChangeOrderCreated(po.id, change_order.id, change_order.amount_change)
+  }
+
+  action ImplementChangeOrder(change_order: POChangeOrder) when change_order.status == Approved {
+    po = change_order.po
+    
+    # Создание новой версии PO
+    po.version += 1
+    po.revision_reason = change_order.change_reason
+    
+    # Применение изменений
+    apply_change_to_po(po, change_order)
+    
+    # Пересчёт итогов
+    po.subtotal = sum(po.line_items.line_total)
+    
+    change_order.status = Implemented
+    
+    # Отправка обновлённого PO поставщику
+    send_revised_po_to_vendor(po.vendor, po)
+    
+    emit Event.ChangeOrderImplemented(po.id, change_order.id)
+  }
+
+  # UI Forms
+  form PurchaseOrderForm for PurchaseOrder layout=2col {
+    group "Основная информация" {
+      po_title, description
+      vendor, company
+    }
+    
+    group "Суммы" {
+      subtotal, tax_amount, total_amount
+      currency
+    }
+    
+    group "Сроки и условия" {
+      po_date, delivery_date
+      payment_terms, incoterms
+    }
+    
+    group "Адрес доставки" {
+      delivery_address
+    }
+    
+    group "Строки заказа" {
+      line_items # Табличная часть
+    }
+  }
+
+  form POChangeOrderForm for POChangeOrder layout=2col {
+    group "Основная информация" {
+      po, change_type, change_reason
+    }
+    
+    group "Изменения" {
+      old_value, new_value
+      amount_change
+    }
+    
+    group "Статус" {
+      status, requested_by
+      approved_by, approval_date
+    }
+  }
+
+  list PurchaseOrderList columns={po_number,po_title,vendor.vendor_name,total_amount,status,delivery_date}
+       filters={status,vendor,created_by,delivery_date}
+       sort=po_date desc
+       page=25
+
+  list POChangeOrderList columns={po.po_number,change_type,change_reason,amount_change,status}
+       filters={status,change_type,po}
+       sort=created_at desc
+       page=25
+} 

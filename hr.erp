@@ -1,0 +1,541 @@
+erp HRERP 1.0
+use pack Base.v1, HR.v2025, Payroll.v2025, GDPR.v1, KZ_Labor.v2024, Workflow.v1, ML.v1
+
+module HRManagement {
+  doc = "HR & HCM - полный hire-to-retire цикл управления персоналом"
+  
+  # Подключение всех подмодулей
+  include "hr/employee_master/employee_master.erp"
+  include "hr/org_chart/org_chart.erp"
+  include "hr/time_attendance/time_attendance.erp"
+  include "hr/payroll/payroll.erp"
+  include "hr/self_service/self_service.erp"
+  include "hr/analytics/analytics.erp"
+  include "hr/governance/governance.erp"
+
+  # 0. Базовая платформа управления персоналом
+  
+  # Unified People Ledger - Event Sourcing для всех HR событий
+  entity UnifiedPeopleLedger {
+    doc = "Event-sourcing хранилище всех кадровых событий для audit trail"
+    pk = id
+    
+    # Основные данные события
+    event_id : Code(unique, required, auto_seq="HPL-{YYYY}-{##########}")
+    event_type : Enum[EmployeeHired,EmployeeTerminated,PositionChanged,SalaryChanged,LeaveRequested,AttendanceRecorded,PayrollProcessed,PerformanceReviewed,TrainingCompleted,BenefitEnrolled,DocumentUploaded,PolicyViolation,Custom]
+    
+    # Временные метки
+    event_timestamp : DateTime(auto_create)
+    event_date : Date(calc=event_timestamp.date)
+    business_date : Date(required) # Дата для бизнес-логики
+    
+    # Участники события
+    employee : Employee(0..1)
+    position : Position(0..1)
+    department : Department(0..1)
+    manager : Employee(0..1)
+    hr_user : User(1) # HR сотрудник, инициировавший событие
+    
+    # Контекст события
+    source_system : Enum[HRIS,Payroll,TimeTracking,SelfService,API,Import,Manual] = HRIS
+    source_reference : Text(max=200) # ID в источнике
+    
+    # Данные события (JSON)
+    event_data : Json(required)
+    previous_state : Json # Состояние до изменения
+    new_state : Json # Состояние после изменения
+    
+    # Финансовое влияние
+    salary_impact : Money(default=0) # Влияние на зарплату
+    budget_impact : Money(default=0) # Влияние на бюджет
+    
+    # Workflow
+    workflow_instance : Text(max=100) # ID workflow
+    approval_status : Enum[Pending,Approved,Rejected,NotRequired] = NotRequired
+    approved_by : User(0..1)
+    approval_date : DateTime
+    
+    # Юридические аспекты
+    legal_entity : Company(1)
+    requires_document : Bool = false
+    document_generated : Bool = false
+    document_reference : Text(max=200)
+    
+    # Обработка
+    processed : Bool = false
+    processed_at : DateTime
+    processing_errors : Text[]
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Policy & Workflow Engine
+  entity HRPolicy {
+    doc = "Кадровые политики и правила в YAML формате"
+    pk = id
+    
+    policy_code : Code(max=50, unique, required)
+    policy_name : Text(1..200, required, i18n)
+    description : Text(max=1000, i18n)
+    
+    # Область применения
+    policy_type : Enum[Leave,Attendance,Salary,Benefits,Performance,Disciplinary,Recruitment,Termination,Training,Travel,Expense,Custom] = Leave
+    
+    # Правила в YAML
+    policy_rules : Text(max=10000, required) # YAML структура правил
+    
+    # Применимость
+    applicable_to : Enum[AllEmployees,Department,Position,Grade,Custom] = AllEmployees
+    department_filter : Department[]
+    position_filter : Position[]
+    grade_filter : Grade[]
+    custom_filter : Json # Дополнительные фильтры
+    
+    # Географическое применение
+    countries : Code[] # ISO коды стран
+    legal_entities : Company[]
+    
+    # Версионирование
+    version : Text(max=20, required, default="1.0")
+    effective_from : Date(required)
+    effective_to : Date
+    supersedes_policy : HRPolicy(0..1)
+    
+    # Утверждение
+    approved_by : User(1)
+    approval_date : Date(required)
+    
+    # Статус
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity WorkflowTemplate {
+    doc = "Шаблоны workflow для HR процессов"
+    pk = id
+    
+    workflow_code : Code(max=50, unique, required)
+    workflow_name : Text(1..200, required, i18n)
+    description : Text(max=1000, i18n)
+    
+    # Тип процесса
+    process_type : Enum[Leave,Recruitment,Termination,Salary,Promotion,Transfer,Performance,Training,Expense,Travel,Custom] = Leave
+    
+    # Определение workflow в YAML
+    workflow_definition : Text(max=20000, required) # YAML структура workflow
+    
+    # Настройки
+    auto_start : Bool = false
+    timeout_hours : Int(min=1, max=8760, default=72) # 72 часа по умолчанию
+    escalation_enabled : Bool = true
+    
+    # Применимость
+    applicable_to : Enum[AllEmployees,Department,Position,Grade,Custom] = AllEmployees
+    department_filter : Department[]
+    position_filter : Position[]
+    grade_filter : Grade[]
+    
+    # Версионирование
+    version : Text(max=20, required, default="1.0")
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  # Master-Data Hub
+  entity Country {
+    doc = "Справочник стран для HR"
+    pk = code
+    
+    code : Code(2, unique, required) # ISO 3166-1 alpha-2
+    name : Text(1..100, required, i18n)
+    full_name : Text(1..200, i18n)
+    
+    # Валюта по умолчанию
+    default_currency : Currency(1)
+    
+    # Настройки рабочего времени
+    standard_work_hours_per_week : Decimal(4,2, min=0, max=168, default=40)
+    standard_work_days_per_week : Int(min=1, max=7, default=5)
+    
+    # Праздники и календарь
+    public_holidays : PublicHoliday[]
+    
+    # Трудовое законодательство
+    min_vacation_days : Int(min=0, max=365, default=14)
+    max_vacation_days : Int(min=0, max=365, default=28)
+    sick_leave_policy : Text(max=1000)
+    maternity_leave_days : Int(min=0, max=730, default=126)
+    paternity_leave_days : Int(min=0, max=365, default=5)
+    
+    # Налоги и взносы
+    income_tax_enabled : Bool = true
+    social_security_enabled : Bool = true
+    
+    is_active : Bool = true
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity PublicHoliday {
+    doc = "Государственные праздники"
+    pk = id
+    
+    country : Country(1, backref=public_holidays, cascade)
+    
+    holiday_name : Text(1..200, required, i18n)
+    holiday_date : Date(required)
+    is_recurring : Bool = true # Повторяется ли каждый год
+    
+    # Влияние на рабочее время
+    is_work_day : Bool = false # Рабочий ли день
+    overtime_multiplier : Decimal(3,2, min=1, max=5, default=2) # Коэффициент за работу в праздник
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity JobFamily {
+    doc = "Семейства должностей"
+    pk = id
+    
+    code : Code(max=20, unique, required)
+    name : Text(1..200, required, i18n)
+    description : Text(max=1000, i18n)
+    
+    # Иерархия
+    parent_family : JobFamily(0..1)
+    level : Int(min=1, max=5, default=1)
+    
+    # Характеристики
+    is_management : Bool = false
+    is_technical : Bool = false
+    is_sales : Bool = false
+    
+    is_active : Bool = true
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity Grade {
+    doc = "Грейды/уровни должностей"
+    pk = id
+    
+    code : Code(max=10, unique, required)
+    name : Text(1..100, required, i18n)
+    description : Text(max=500, i18n)
+    
+    # Иерархия
+    grade_level : Int(min=1, max=20, required)
+    
+    # Зарплатная вилка
+    min_salary : Money(min=0)
+    mid_salary : Money(min=0)
+    max_salary : Money(min=0)
+    currency : Currency(1)
+    
+    # Льготы и бенефиты
+    vacation_days_base : Int(min=0, max=50, default=14)
+    sick_days_base : Int(min=0, max=30, default=5)
+    
+    # Настройки
+    requires_approval_for_hire : Bool = false
+    
+    is_active : Bool = true
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity BenefitType {
+    doc = "Типы льгот и бенефитов"
+    pk = id
+    
+    code : Code(max=20, unique, required)
+    name : Text(1..200, required, i18n)
+    description : Text(max=1000, i18n)
+    
+    # Категория
+    category : Enum[Insurance,Wellness,Education,Transportation,Food,Technology,Financial,TimeOff,Custom] = Custom
+    
+    # Финансовые параметры
+    is_taxable : Bool = true
+    cost_per_employee : Money(min=0)
+    currency : Currency(1)
+    
+    # Применимость
+    available_from_grade : Grade(0..1)
+    available_to_departments : Department[]
+    
+    # Провайдер
+    provider_name : Text(max=200)
+    provider_contact : Text(max=500)
+    
+    is_active : Bool = true
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Privacy & Consent Layer
+  entity EmployeeConsent {
+    doc = "Согласия сотрудников на обработку данных (PDPL/GDPR)"
+    pk = id
+    
+    employee : Employee(1)
+    
+    # Тип согласия
+    consent_type : Enum[PersonalDataProcessing,PhotoVideo,MarketingCommunication,DataSharing,Biometrics,LocationTracking,PerformanceMonitoring] = PersonalDataProcessing
+    
+    # Статус
+    consent_status : Enum[Given,Withdrawn,Expired,NotRequired] = Given
+    
+    # Даты
+    consent_given_date : DateTime(required)
+    consent_withdrawn_date : DateTime
+    expiry_date : DateTime
+    
+    # Источник согласия
+    consent_source : Enum[OnboardingForm,SelfService,HRMeeting,Email,PhysicalForm] = OnboardingForm
+    consent_method : Text(max=200)
+    
+    # IP и геолокация
+    ip_address : Text(max=45)
+    country_code : Code(2)
+    
+    # Доказательства
+    evidence_data : Json # Подписи, скан документов и т.д.
+    document_reference : Text(max=200)
+    
+    # Правовое основание
+    legal_basis : Enum[Consent,Contract,LegalObligation,VitalInterests,PublicTask,LegitimateInterests] = Contract
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity DataRetentionPolicy {
+    doc = "Политики хранения персональных данных"
+    pk = id
+    
+    policy_name : Text(1..200, required, i18n)
+    description : Text(max=1000, i18n)
+    
+    # Применимость
+    data_category : Enum[PersonalData,PerformanceData,PayrollData,MedicalData,BiometricData,PhotoVideo] = PersonalData
+    employee_status : Enum[Active,Terminated,All] = All
+    
+    # Сроки хранения
+    retention_period_months : Int(min=1, max=1200, required) # до 100 лет
+    deletion_trigger : Enum[AutoAfterPeriod,ManualRequest,EmployeeTermination,ContractEnd] = AutoAfterPeriod
+    
+    # Исключения
+    legal_hold_exception : Bool = false
+    audit_exception : Bool = false
+    
+    # Страны применения
+    countries : Code[]
+    
+    is_active : Bool = true
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Базовые действия платформы
+  action LogHREvent(event_type: Enum[EmployeeHired,EmployeeTerminated,PositionChanged], employee: Employee, event_data: Json, business_date: Date) {
+    # Создание события в Unified People Ledger
+    event = create_people_event(event_type, employee, event_data, business_date)
+    
+    # Обогащение контекстом
+    event.legal_entity = employee.legal_entity
+    event.department = employee.current_position.department
+    event.manager = employee.current_position.manager
+    
+    # Определение финансового влияния
+    if event_type == SalaryChanged {
+      old_salary = event_data.previous_salary
+      new_salary = event_data.new_salary
+      event.salary_impact = new_salary - old_salary
+      event.budget_impact = (new_salary - old_salary) * 12 # Годовое влияние
+    }
+    
+    # Проверка необходимости документа
+    if requires_hr_document(event_type) {
+      event.requires_document = true
+      schedule_document_generation(event)
+    }
+    
+    # Отправка в Kafka для обработки
+    emit Event.HREventLogged(event.id, event_type, employee.id)
+  }
+
+  action EvaluateHRPolicy(policy: HRPolicy, employee: Employee, context: Json) -> Bool {
+    # Проверка применимости политики
+    if !is_policy_applicable(policy, employee) {
+      return false
+    }
+    
+    # Парсинг YAML правил
+    rules = parse_yaml_rules(policy.policy_rules)
+    
+    # Выполнение правил
+    result = evaluate_rules(rules, employee, context)
+    
+    # Логирование применения политики
+    LogHREvent(Custom, employee, {
+      "action": "policy_evaluated",
+      "policy_code": policy.policy_code,
+      "result": result,
+      "context": context
+    }, today())
+    
+    return result
+  }
+
+  action StartHRWorkflow(template: WorkflowTemplate, employee: Employee, initiator: User, context: Json) {
+    # Проверка применимости workflow
+    if !is_workflow_applicable(template, employee) {
+      throw "Workflow not applicable to employee"
+    }
+    
+    # Создание экземпляра workflow
+    workflow_instance = create_workflow_instance(template, employee, initiator, context)
+    
+    # Логирование запуска
+    LogHREvent(Custom, employee, {
+      "action": "workflow_started",
+      "workflow_code": template.workflow_code,
+      "instance_id": workflow_instance.id,
+      "initiator": initiator.id
+    }, today())
+    
+    # Запуск первого шага
+    start_first_workflow_step(workflow_instance)
+    
+    emit Event.WorkflowStarted(workflow_instance.id, template.workflow_code, employee.id)
+  }
+
+  action RecordEmployeeConsent(employee: Employee, consent_type: Enum[PersonalDataProcessing,PhotoVideo], consent_status: Enum[Given,Withdrawn], source: Text, evidence: Json) {
+    # Создание записи согласия
+    consent = create_consent_record(employee, consent_type, consent_status, source, evidence)
+    
+    # Логирование в People Ledger
+    LogHREvent(Custom, employee, {
+      "action": "consent_" + consent_status.toLowerCase(),
+      "consent_type": consent_type,
+      "source": source
+    }, today())
+    
+    # Обновление флагов на сотруднике при необходимости
+    if consent_type == PhotoVideo && consent_status == Withdrawn {
+      employee.photo_consent = false
+    }
+    
+    emit Event.ConsentRecorded(employee.id, consent_type, consent_status)
+  }
+
+  action ProcessDataRetention() {
+    # Получение всех активных политик
+    policies = get_active_retention_policies()
+    
+    for policy in policies {
+      # Поиск данных для удаления
+      data_to_delete = find_data_for_deletion(policy)
+      
+      for data_item in data_to_delete {
+        # Проверка исключений
+        if !has_legal_hold(data_item) && !has_audit_exception(data_item) {
+          # Удаление или анонимизация
+          if policy.deletion_trigger == AutoAfterPeriod {
+            anonymize_or_delete_data(data_item, policy)
+            
+            # Логирование удаления
+            LogHREvent(Custom, data_item.employee, {
+              "action": "data_deleted",
+              "policy": policy.policy_name,
+              "data_category": policy.data_category
+            }, today())
+          }
+        }
+      }
+    }
+  }
+
+  # Workflow для обработки кадровых событий
+  workflow HREventProcessing for UnifiedPeopleLedger initial=Created {
+    Created -> Validated on action ValidateEvent() if event_data != null
+    Validated -> Approved on action ApproveEvent() if approval_status == Approved
+    Validated -> Rejected on action RejectEvent() if approval_status == Rejected
+    Approved -> DocumentGenerated on action GenerateDocument() if requires_document == true
+    Approved -> Processed on action ProcessEvent() if requires_document == false
+    DocumentGenerated -> Processed on action ProcessEvent()
+    Processed -> Archived after 30 days
+  }
+
+  # UI Forms для базовых сущностей
+  form HRPolicyForm for HRPolicy layout=2col {
+    group "Основная информация" {
+      policy_code, policy_name, policy_type
+      description
+    }
+    
+    group "Область применения" {
+      applicable_to
+      department_filter, position_filter, grade_filter
+      countries, legal_entities
+    }
+    
+    group "Правила" {
+      policy_rules
+    }
+    
+    group "Версионирование" {
+      version, effective_from, effective_to
+      supersedes_policy
+    }
+    
+    group "Утверждение" {
+      approved_by, approval_date
+    }
+  }
+
+  form WorkflowTemplateForm for WorkflowTemplate layout=2col {
+    group "Основная информация" {
+      workflow_code, workflow_name, process_type
+      description
+    }
+    
+    group "Настройки" {
+      auto_start, timeout_hours, escalation_enabled
+    }
+    
+    group "Применимость" {
+      applicable_to
+      department_filter, position_filter, grade_filter
+    }
+    
+    group "Определение workflow" {
+      workflow_definition
+    }
+  }
+
+  list UnifiedPeopleLedgerList columns={event_id,event_type,employee.full_name,business_date,approval_status,processed}
+       filters={event_type,employee,business_date,approval_status,processed}
+       sort=event_timestamp desc
+       page=50
+
+  list HRPolicyList columns={policy_code,policy_name,policy_type,version,effective_from,is_active}
+       filters={policy_type,is_active,effective_from}
+       sort=policy_code asc
+       page=25
+
+  list EmployeeConsentList columns={employee.full_name,consent_type,consent_status,consent_given_date,expiry_date}
+       filters={consent_type,consent_status,employee}
+       sort=consent_given_date desc
+       page=50
+} 

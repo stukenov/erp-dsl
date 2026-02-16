@@ -1,0 +1,247 @@
+module InboundReceiving {
+  doc = "Inbound: Receiving & Put-Away - входящая логистика и размещение"
+
+  entity AdvanceShipmentNotice {
+    doc = "Уведомление о поставке (ASN)"
+    pk = id
+    
+    asn_number : Code(auto_seq="ASN-{YYYY}-{######}", unique, required)
+    purchase_order : PurchaseOrder(0..1)
+    vendor : Vendor(1)
+    
+    # Даты
+    ship_date : Date(required)
+    expected_delivery_date : Date(required)
+    
+    # Транспорт
+    carrier : Text(max=200)
+    tracking_number : Text(max=100)
+    vehicle_number : Text(max=50)
+    
+    # Грузовые единицы
+    total_pallets : Int(min=0, default=0)
+    total_weight_kg : Decimal(10,3, min=0, default=0)
+    total_volume_m3 : Decimal(10,6, min=0, default=0)
+    
+    # Строки ASN
+    lines : ASNLine*
+    
+    # Статус
+    status : Enum[Created,Transmitted,Received,Closed] = Created
+    
+    created_at : DateTime(auto_create)
+    received_at : DateTime
+  }
+
+  entity ASNLine {
+    doc = "Строка уведомления о поставке"
+    pk = id
+    
+    asn : AdvanceShipmentNotice(1, backref=lines, cascade)
+    item : Item(1)
+    
+    expected_quantity : Decimal(15,6, min=0, required)
+    received_quantity : Decimal(15,6, min=0, default=0)
+    
+    # Партия
+    lot_number : Text(max=100)
+    expiry_date : Date
+    
+    # Упаковка
+    pallet_id : Text(max=50)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity ReceivingTask {
+    doc = "Задача приёмки"
+    pk = id
+    
+    task_number : Code(auto_seq="RCV-{YYYY}-{######}", unique, required)
+    asn : AdvanceShipmentNotice(0..1)
+    warehouse : Warehouse(1)
+    
+    # Назначение
+    assigned_to : User(1)
+    dock_door : Text(max=20)
+    
+    # Сроки
+    scheduled_start : DateTime(required)
+    actual_start : DateTime
+    actual_end : DateTime
+    
+    # Статус
+    status : Enum[Scheduled,InProgress,Completed,Cancelled] = Scheduled
+    
+    # Результаты
+    pallets_received : Int(default=0)
+    damages_reported : Bool = false
+    damage_photos : Attachment[]
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity QualityCheck {
+    doc = "Контроль качества при приёмке"
+    pk = id
+    
+    item : Item(1)
+    lot_number : Text(max=100)
+    
+    # AQL параметры
+    sample_size : Int(min=1, required)
+    defects_found : Int(min=0, default=0)
+    acceptance_level : Decimal(5,2, min=0, max=100, default=2.5)
+    
+    # Результат
+    quality_result : Enum[Accepted,Rejected,Conditional] = Accepted
+    inspector : User(1)
+    inspection_date : DateTime(auto_create)
+    
+    # Температурный контроль
+    temperature_recorded : Decimal(5,2)
+    temperature_within_range : Bool = true
+    
+    notes : Text(max=2000)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity PutAwayTask {
+    doc = "Задача размещения"
+    pk = id
+    
+    task_number : Code(auto_seq="PUT-{YYYY}-{######}", unique, required)
+    item : Item(1)
+    quantity : Decimal(15,6, min=0, required)
+    
+    # Источник
+    from_location : Location(1) # Staging area
+    
+    # Назначение (предложенное системой)
+    suggested_location : Location(1)
+    actual_location : Location(0..1)
+    
+    # Назначение
+    assigned_to : User(1)
+    
+    # Статус
+    status : Enum[Created,Assigned,InProgress,Completed] = Created
+    
+    # Время выполнения
+    assigned_at : DateTime
+    started_at : DateTime
+    completed_at : DateTime
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Действия
+  action ProcessASN(asn: AdvanceShipmentNotice) when asn.status == Created {
+    # Создание задач приёмки
+    receiving_task = create_receiving_task(asn)
+    receiving_task.assigned_to = get_available_receiver(asn.warehouse)
+    
+    # Бронирование дока
+    receiving_task.dock_door = reserve_dock_door(asn.warehouse, asn.expected_delivery_date)
+    
+    asn.status = Transmitted
+    
+    emit Event.ASNProcessed(asn.id, receiving_task.id)
+  }
+
+  action ReceiveGoods(receiving_task: ReceivingTask, received_items: Json[]) {
+    receiving_task.status = InProgress
+    receiving_task.actual_start = now()
+    
+    for item_data in received_items {
+      # Создание записи о получении
+      PostInventoryTransaction(
+        item_data.item,
+        receiving_task.warehouse,
+        item_data.quantity,
+        Receipt,
+        receiving_task.task_number
+      )
+      
+      # Контроль качества если требуется
+      if item_data.item.requires_quality_check {
+        create_quality_check(item_data.item, item_data.lot_number)
+      }
+      
+      # Создание задачи размещения
+      staging_location = get_staging_location(receiving_task.warehouse)
+      suggested_location = suggest_put_away_location(item_data.item, receiving_task.warehouse)
+      
+      create_put_away_task(
+        item_data.item,
+        item_data.quantity,
+        staging_location,
+        suggested_location
+      )
+    }
+    
+    receiving_task.status = Completed
+    receiving_task.actual_end = now()
+    
+    emit Event.GoodsReceived(receiving_task.id, received_items.count())
+  }
+
+  action ExecutePutAway(put_away_task: PutAwayTask, actual_location: Location) {
+    put_away_task.status = InProgress
+    put_away_task.started_at = now()
+    
+    # Перемещение со staging в финальную локацию
+    PostInventoryTransaction(
+      put_away_task.item,
+      put_away_task.from_location.warehouse,
+      -put_away_task.quantity,
+      Transfer,
+      put_away_task.task_number
+    )
+    
+    PostInventoryTransaction(
+      put_away_task.item,
+      actual_location.warehouse,
+      put_away_task.quantity,
+      Transfer,
+      put_away_task.task_number
+    )
+    
+    put_away_task.actual_location = actual_location
+    put_away_task.status = Completed
+    put_away_task.completed_at = now()
+    
+    emit Event.PutAwayCompleted(put_away_task.id, actual_location.id)
+  }
+
+  # UI Forms
+  form AdvanceShipmentNoticeForm for AdvanceShipmentNotice layout=2col {
+    group "Основная информация" {
+      asn_number, purchase_order, vendor
+    }
+    
+    group "Сроки и транспорт" {
+      ship_date, expected_delivery_date
+      carrier, tracking_number, vehicle_number
+    }
+    
+    group "Грузовые единицы" {
+      total_pallets, total_weight_kg, total_volume_m3
+    }
+    
+    group "Строки ASN" {
+      lines # Табличная часть
+    }
+  }
+
+  list ReceivingTaskList columns={task_number,asn.asn_number,warehouse.warehouse_name,assigned_to.name,status}
+       filters={status,warehouse,assigned_to,scheduled_start}
+       sort=scheduled_start asc
+       page=25
+
+  list PutAwayTaskList columns={task_number,item.item_code,quantity,suggested_location.location_code,status}
+       filters={status,item,assigned_to}
+       sort=created_at asc
+       page=25
+} 

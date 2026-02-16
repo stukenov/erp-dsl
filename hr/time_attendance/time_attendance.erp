@@ -1,0 +1,790 @@
+module TimeAttendanceLeave {
+  doc = "Time, Attendance & Leave - учет рабочего времени, смен и отпусков"
+
+  # 1. Clock-In Hub
+  entity TimeClockEvent {
+    doc = "События учета рабочего времени (приход/уход)"
+    pk = id
+    
+    # Основная информация
+    event_id : Code(unique, required, auto_seq="TCE-{YYYY}-{##########}")
+    employee : Employee(1)
+    
+    # Тип события
+    event_type : Enum[ClockIn,ClockOut,BreakStart,BreakEnd,LunchStart,LunchEnd] = ClockIn
+    
+    # Временные метки
+    event_timestamp : DateTime(required)
+    event_date : Date(calc=event_timestamp.date)
+    event_time : Time(calc=event_timestamp.time)
+    
+    # Местоположение
+    location_type : Enum[Office,Remote,Field,Client] = Office
+    office_location : Text(max=200)
+    
+    # GPS координаты (для мобильного приложения)
+    latitude : Decimal(10,8)
+    longitude : Decimal(11,8)
+    gps_accuracy : Int(min=0) # Точность в метрах
+    
+    # Устройство регистрации
+    device_type : Enum[WebApp,MobileApp,RFID,NFC,Biometric,Manual] = WebApp
+    device_id : Text(max=100)
+    ip_address : Text(max=45)
+    
+    # Биометрия (если используется)
+    biometric_type : Enum[Fingerprint,Face,Iris,None] = None
+    biometric_confidence : Decimal(3,2, min=0, max=1) # Уверенность распознавания
+    
+    # Статус события
+    status : Enum[Valid,Invalid,Disputed,Corrected] = Valid
+    
+    # Корректировки
+    original_timestamp : DateTime # Если было исправлено
+    corrected_by : User(0..1)
+    correction_reason : Text(max=500)
+    
+    # Связь со сменой
+    work_shift : WorkShift(0..1)
+    
+    # Фото (для подтверждения)
+    photo_url : URL
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity WorkSession {
+    doc = "Рабочие сессии - периоды между приходом и уходом"
+    pk = id
+    
+    employee : Employee(1)
+    
+    # Временные границы
+    start_time : DateTime(required)
+    end_time : DateTime
+    work_date : Date(calc=start_time.date)
+    
+    # События начала и окончания
+    clock_in_event : TimeClockEvent(1)
+    clock_out_event : TimeClockEvent(0..1)
+    
+    # Расчетное время
+    scheduled_hours : Decimal(4,2, min=0, max=24) # Плановые часы
+    actual_hours : Decimal(4,2, min=0, max=24, calc=hours_between(start_time, end_time))
+    
+    # Перерывы
+    breaks : BreakSession[]
+    total_break_minutes : Int(min=0, default=0)
+    
+    # Сверхурочные
+    regular_hours : Decimal(4,2, min=0, max=24, default=8)
+    overtime_hours : Decimal(4,2, min=0, calc=max(0, actual_hours - regular_hours))
+    
+    # Связь со сменой
+    work_shift : WorkShift(0..1)
+    
+    # Статус
+    session_status : Enum[Active,Completed,Incomplete,Disputed] = Active
+    
+    # Утверждение
+    approved_by : User(0..1)
+    approval_date : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity BreakSession {
+    doc = "Сессии перерывов во время работы"
+    pk = id
+    
+    work_session : WorkSession(1, backref=breaks, cascade)
+    
+    # Тип перерыва
+    break_type : Enum[ShortBreak,Lunch,Personal,Smoke,Other] = ShortBreak
+    
+    # Временные границы
+    start_time : DateTime(required)
+    end_time : DateTime
+    duration_minutes : Int(calc=minutes_between(start_time, end_time))
+    
+    # События начала и окончания
+    break_start_event : TimeClockEvent(1)
+    break_end_event : TimeClockEvent(0..1)
+    
+    # Статус
+    is_paid : Bool = true # Оплачиваемый перерыв
+    is_approved : Bool = true
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # 2. Shift Planner
+  entity WorkSchedule {
+    doc = "Рабочие графики сотрудников"
+    pk = id
+    
+    schedule_name : Text(1..200, required, i18n)
+    description : Text(max=1000, i18n)
+    
+    # Тип графика
+    schedule_type : Enum[Fixed,Flexible,Shift,Remote,Hybrid] = Fixed
+    
+    # Стандартные параметры
+    standard_hours_per_day : Decimal(4,2, min=0, max=24, default=8)
+    standard_hours_per_week : Decimal(4,2, min=0, max=168, default=40)
+    standard_days_per_week : Int(min=1, max=7, default=5)
+    
+    # Рабочие дни
+    monday_hours : Decimal(4,2, min=0, max=24, default=8)
+    tuesday_hours : Decimal(4,2, min=0, max=24, default=8)
+    wednesday_hours : Decimal(4,2, min=0, max=24, default=8)
+    thursday_hours : Decimal(4,2, min=0, max=24, default=8)
+    friday_hours : Decimal(4,2, min=0, max=24, default=8)
+    saturday_hours : Decimal(4,2, min=0, max=24, default=0)
+    sunday_hours : Decimal(4,2, min=0, max=24, default=0)
+    
+    # Время начала/окончания
+    standard_start_time : Time(default="09:00")
+    standard_end_time : Time(default="18:00")
+    
+    # Перерывы
+    lunch_break_minutes : Int(min=0, max=120, default=60)
+    short_breaks_minutes : Int(min=0, max=60, default=15)
+    
+    # Гибкость
+    flexible_start_window_minutes : Int(min=0, max=240, default=0) # Окно гибкого начала
+    flexible_end_window_minutes : Int(min=0, max=240, default=0) # Окно гибкого окончания
+    core_hours_start : Time # Обязательное присутствие с
+    core_hours_end : Time # Обязательное присутствие до
+    
+    # Сверхурочные
+    overtime_threshold_hours : Decimal(4,2, min=0, max=24, default=8)
+    overtime_multiplier : Decimal(3,2, min=1, max=5, default=1.5)
+    
+    # Применимость
+    is_default : Bool = false
+    applicable_departments : Department[]
+    applicable_positions : Position[]
+    
+    # Статус
+    is_active : Bool = true
+    effective_from : Date(required, default=today())
+    effective_to : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity WorkShift {
+    doc = "Конкретные рабочие смены"
+    pk = id
+    
+    shift_name : Text(1..200, required)
+    
+    # Привязка
+    work_schedule : WorkSchedule(1)
+    department : Department(1)
+    
+    # Временные параметры
+    shift_date : Date(required)
+    planned_start_time : DateTime(required)
+    planned_end_time : DateTime(required)
+    planned_hours : Decimal(4,2, calc=hours_between(planned_start_time, planned_end_time))
+    
+    # Фактические показатели
+    actual_start_time : DateTime
+    actual_end_time : DateTime
+    actual_hours : Decimal(4,2, calc=hours_between(actual_start_time, actual_end_time))
+    
+    # Статус
+    shift_status : Enum[Scheduled,InProgress,Completed,Cancelled,NoShow] = Scheduled
+    
+    # Сотрудники на смене
+    assigned_employees : ShiftAssignment[]
+    required_employees : Int(min=1, default=1)
+    
+    # Замещения
+    substitutions : ShiftSubstitution[]
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity ShiftAssignment {
+    doc = "Назначение сотрудников на смены"
+    pk = id
+    
+    work_shift : WorkShift(1, backref=assigned_employees, cascade)
+    employee : Employee(1)
+    
+    # Роль в смене
+    shift_role : Enum[Worker,Supervisor,Lead,Support] = Worker
+    
+    # Статус участия
+    assignment_status : Enum[Assigned,Confirmed,Completed,Absent,Late] = Assigned
+    
+    # Фактическое участие
+    actual_start_time : DateTime
+    actual_end_time : DateTime
+    actual_hours : Decimal(4,2, calc=hours_between(actual_start_time, actual_end_time))
+    
+    # Причина отсутствия
+    absence_reason : Text(max=500)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity ShiftSubstitution {
+    doc = "Замещения в сменах"
+    pk = id
+    
+    work_shift : WorkShift(1, backref=substitutions, cascade)
+    
+    # Замещаемый и замещающий
+    original_employee : Employee(1)
+    substitute_employee : Employee(1)
+    
+    # Причина замещения
+    substitution_reason : Enum[Sick,Vacation,Personal,Emergency,Training] = Sick
+    substitution_notes : Text(max=500)
+    
+    # Временные рамки
+    substitution_start : DateTime
+    substitution_end : DateTime
+    
+    # Утверждение
+    approved_by : User(1)
+    approval_date : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # 3. Leave Management
+  entity LeaveType {
+    doc = "Типы отпусков и отсутствий"
+    pk = id
+    
+    leave_code : Code(max=20, unique, required)
+    leave_name : Text(1..200, required, i18n)
+    description : Text(max=1000, i18n)
+    
+    # Категория отпуска
+    leave_category : Enum[Vacation,Sick,Maternity,Paternity,Personal,Bereavement,Study,Military,Unpaid,Compensatory] = Vacation
+    
+    # Параметры начисления
+    is_paid : Bool = true
+    accrual_rate : Decimal(5,2, min=0, max=100, default=0) # Дней в месяц
+    max_accrual_days : Int(min=0, max=365, default=30)
+    
+    # Правила использования
+    min_notice_days : Int(min=0, max=365, default=7)
+    max_consecutive_days : Int(min=0, max=365, default=30)
+    requires_approval : Bool = true
+    requires_medical_certificate : Bool = false
+    
+    # Переходящий остаток
+    carry_forward_allowed : Bool = true
+    max_carry_forward_days : Int(min=0, max=365, default=5)
+    carry_forward_expiry_months : Int(min=1, max=24, default=12)
+    
+    # Применимость
+    applicable_countries : Code[] # ISO коды стран
+    applicable_departments : Department[]
+    applicable_positions : Position[]
+    
+    # Статус
+    is_active : Bool = true
+    effective_from : Date(required, default=today())
+    effective_to : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity LeaveBalance {
+    doc = "Баланс отпусков сотрудника"
+    pk = id
+    
+    employee : Employee(1)
+    leave_type : LeaveType(1)
+    balance_year : Int(min=2020, max=2050, required)
+    
+    # Остатки
+    opening_balance : Decimal(4,2, min=0, default=0) # На начало года
+    accrued_days : Decimal(4,2, min=0, default=0) # Начислено
+    used_days : Decimal(4,2, min=0, default=0) # Использовано
+    pending_days : Decimal(4,2, min=0, default=0) # Запланировано (заявки)
+    available_days : Decimal(4,2, calc=opening_balance + accrued_days - used_days - pending_days)
+    
+    # Переходящий остаток
+    carried_forward_days : Decimal(4,2, min=0, default=0)
+    carry_forward_expiry_date : Date
+    
+    # Статус
+    is_frozen : Bool = false # Заморожен для расчетов
+    last_accrual_date : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity LeaveRequest {
+    doc = "Заявки на отпуск"
+    pk = id
+    
+    # Основная информация
+    request_number : Code(auto_seq="LR-{YYYY}-{#####}", unique)
+    employee : Employee(1)
+    leave_type : LeaveType(1)
+    
+    # Период отпуска
+    start_date : Date(required)
+    end_date : Date(required)
+    total_days : Int(calc=working_days_between(start_date, end_date))
+    
+    # Причина и описание
+    reason : Text(max=1000)
+    emergency_request : Bool = false # Экстренная заявка
+    
+    # Статус заявки
+    request_status : Enum[Draft,Submitted,PendingApproval,Approved,Rejected,Cancelled,Completed] = Draft
+    
+    # Workflow утверждения
+    approval_workflow : LeaveApprovalWorkflow(0..1)
+    
+    # Замещение
+    substitute_employee : Employee(0..1)
+    handover_notes : Text(max=2000)
+    
+    # Контактная информация на время отпуска
+    emergency_contact : Text(max=500)
+    available_for_contact : Bool = false
+    
+    # Медицинские документы (для больничных)
+    medical_certificate : Attachment(0..1)
+    
+    # Финансовые аспекты
+    is_paid : Bool = true
+    pay_advance_requested : Bool = false
+    advance_amount : Money(min=0, default=0)
+    
+    # Даты системы
+    submitted_date : Date
+    approved_date : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity LeaveApprovalWorkflow {
+    doc = "Workflow утверждения отпусков"
+    pk = id
+    
+    leave_request : LeaveRequest(1, backref=approval_workflow, cascade)
+    
+    # Этапы утверждения
+    approval_steps : LeaveApprovalStep[]
+    current_step : Int(min=1, default=1)
+    
+    # Общий статус
+    workflow_status : Enum[InProgress,Approved,Rejected,Cancelled] = InProgress
+    
+    # Временные рамки
+    started_date : Date(required, default=today())
+    completed_date : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity LeaveApprovalStep {
+    doc = "Этапы утверждения отпуска"
+    pk = id
+    
+    approval_workflow : LeaveApprovalWorkflow(1, backref=approval_steps, cascade)
+    
+    # Порядок утверждения
+    step_number : Int(min=1, required)
+    approver : User(1)
+    approver_role : Enum[DirectManager,HRManager,DepartmentHead,CFO,CEO] = DirectManager
+    
+    # Статус этапа
+    step_status : Enum[Pending,Approved,Rejected,Skipped] = Pending
+    
+    # Результат
+    decision_date : Date
+    decision_notes : Text(max=1000)
+    
+    # Сроки
+    due_date : Date(calc=approval_workflow.started_date + 3.days)
+    is_overdue : Bool(calc=due_date < today() && step_status == Pending)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # 4. Absence Alerts
+  entity AbsenceAlert {
+    doc = "Уведомления об отсутствии и опозданиях"
+    pk = id
+    
+    alert_id : Code(unique, required, auto_seq="ABS-{YYYY}-{#######}")
+    employee : Employee(1)
+    
+    # Тип уведомления
+    alert_type : Enum[NoShow,Late,EarlyLeave,ExtendedBreak,UnauthorizedAbsence] = NoShow
+    
+    # Временные параметры
+    alert_date : Date(required)
+    expected_time : DateTime # Ожидаемое время прихода
+    actual_time : DateTime # Фактическое время или null если не пришел
+    
+    # Расчетные показатели
+    minutes_late : Int(calc=minutes_between(expected_time, actual_time))
+    severity : Enum[Low,Medium,High,Critical] = Medium
+    
+    # Связанные объекты
+    work_shift : WorkShift(0..1)
+    work_session : WorkSession(0..1)
+    
+    # Статус обработки
+    alert_status : Enum[New,Acknowledged,Resolved,Dismissed] = New
+    
+    # Причина отсутствия
+    absence_reason : Text(max=500)
+    is_justified : Bool = false
+    justification_document : Attachment(0..1)
+    
+    # Уведомления
+    notifications_sent : AbsenceNotification[]
+    
+    # Обработка
+    acknowledged_by : User(0..1)
+    acknowledgment_date : DateTime
+    resolution_notes : Text(max=1000)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity AbsenceNotification {
+    doc = "Отправленные уведомления об отсутствии"
+    pk = id
+    
+    absence_alert : AbsenceAlert(1, backref=notifications_sent, cascade)
+    
+    # Получатель
+    recipient : User(1)
+    recipient_type : Enum[DirectManager,HRManager,DepartmentHead,Security] = DirectManager
+    
+    # Канал уведомления
+    notification_channel : Enum[Email,SMS,Telegram,WhatsApp,Push,InApp] = Email
+    
+    # Статус отправки
+    sent_at : DateTime(required)
+    delivery_status : Enum[Sent,Delivered,Failed,Bounced] = Sent
+    
+    # Содержание
+    subject : Text(max=200)
+    message : Text(max=1000)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity AttendancePolicy {
+    doc = "Политики посещаемости и опозданий"
+    pk = id
+    
+    policy_name : Text(1..200, required, i18n)
+    description : Text(max=1000, i18n)
+    
+    # Правила опозданий
+    late_tolerance_minutes : Int(min=0, max=60, default=15)
+    late_warning_threshold : Int(min=1, max=30, default=3) # Количество опозданий для предупреждения
+    late_disciplinary_threshold : Int(min=1, max=30, default=5)
+    
+    # Правила отсутствий
+    absence_warning_threshold : Int(min=1, max=30, default=2)
+    absence_disciplinary_threshold : Int(min=1, max=30, default=5)
+    
+    # Автоматические действия
+    auto_deduct_late_time : Bool = true
+    auto_notify_manager : Bool = true
+    auto_generate_disciplinary : Bool = false
+    
+    # Применимость
+    applicable_departments : Department[]
+    applicable_positions : Position[]
+    
+    # Статус
+    is_active : Bool = true
+    effective_from : Date(required, default=today())
+    effective_to : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  # Действия модуля Time & Attendance
+  action RecordTimeClockEvent(employee: Employee, event_type: Enum[ClockIn,ClockOut], location_data: Json, device_data: Json) {
+    # Создание события учета времени
+    event = create_time_clock_event(employee, event_type, location_data, device_data)
+    
+    # Валидация местоположения (если GPS включен)
+    if location_data.latitude && location_data.longitude {
+      if !is_location_valid(location_data, employee.work_location) {
+        event.status = Invalid
+        create_location_violation_alert(event)
+      }
+    }
+    
+    # Обработка рабочих сессий
+    if event_type == ClockIn {
+      session = start_work_session(employee, event)
+      check_for_late_arrival(session)
+    } else if event_type == ClockOut {
+      session = end_work_session(employee, event)
+      calculate_session_hours(session)
+    }
+    
+    # Логирование в People Ledger
+    LogHREvent(Custom, employee, {
+      "action": "time_clock_event",
+      "event_type": event_type,
+      "location": location_data,
+      "device": device_data.device_type
+    }, event.event_date)
+    
+    emit Event.TimeClockEventRecorded(employee.id, event.id, event_type)
+  }
+
+  action SubmitLeaveRequest(employee: Employee, leave_data: Json, submitted_by: User) {
+    # Проверка баланса отпусков
+    balance = get_leave_balance(employee, leave_data.leave_type, leave_data.start_date.year)
+    if balance.available_days < leave_data.total_days {
+      throw "Insufficient leave balance"
+    }
+    
+    # Создание заявки на отпуск
+    request = create_leave_request(employee, leave_data, submitted_by)
+    
+    # Резервирование дней в балансе
+    balance.pending_days += request.total_days
+    
+    # Запуск workflow утверждения
+    workflow = create_leave_approval_workflow(request)
+    start_approval_workflow(workflow)
+    
+    # Логирование
+    LogHREvent(LeaveRequested, employee, {
+      "leave_type": request.leave_type.leave_code,
+      "start_date": request.start_date,
+      "end_date": request.end_date,
+      "total_days": request.total_days
+    }, request.start_date)
+    
+    emit Event.LeaveRequestSubmitted(employee.id, request.id)
+  }
+
+  action ApproveLeaveRequest(request: LeaveRequest, approver: User, approval_notes: Text) {
+    # Получение текущего этапа утверждения
+    current_step = get_current_approval_step(request.approval_workflow)
+    
+    # Проверка прав утверждения
+    if current_step.approver != approver {
+      throw "User not authorized to approve at this step"
+    }
+    
+    # Утверждение этапа
+    current_step.step_status = Approved
+    current_step.decision_date = today()
+    current_step.decision_notes = approval_notes
+    
+    # Проверка завершения workflow
+    if is_final_approval_step(current_step) {
+      request.request_status = Approved
+      request.approved_date = today()
+      
+      # Перевод из pending в used в балансе
+      balance = get_leave_balance(request.employee, request.leave_type, request.start_date.year)
+      balance.pending_days -= request.total_days
+      balance.used_days += request.total_days
+      
+      # Создание календарных записей отсутствия
+      create_leave_calendar_entries(request)
+      
+      emit Event.LeaveRequestApproved(request.employee.id, request.id)
+    } else {
+      # Переход к следующему этапу
+      advance_to_next_approval_step(request.approval_workflow)
+    }
+    
+    # Логирование
+    LogHREvent(Custom, request.employee, {
+      "action": "leave_request_approved",
+      "request_number": request.request_number,
+      "approver": approver.name,
+      "step": current_step.step_number
+    }, today())
+  }
+
+  action ProcessAbsenceAlert(employee: Employee, expected_time: DateTime, actual_time: DateTime) {
+    # Определение типа нарушения
+    alert_type = determine_alert_type(expected_time, actual_time)
+    
+    # Создание уведомления об отсутствии
+    alert = create_absence_alert(employee, alert_type, expected_time, actual_time)
+    
+    # Расчет серьезности
+    alert.severity = calculate_alert_severity(alert_type, alert.minutes_late, employee)
+    
+    # Отправка уведомлений
+    send_absence_notifications(alert)
+    
+    # Проверка политик посещаемости
+    check_attendance_policy_violations(employee, alert)
+    
+    # Логирование
+    LogHREvent(Custom, employee, {
+      "action": "absence_alert",
+      "alert_type": alert_type,
+      "minutes_late": alert.minutes_late,
+      "severity": alert.severity
+    }, alert.alert_date)
+    
+    emit Event.AbsenceAlertCreated(employee.id, alert.id, alert_type)
+  }
+
+  action AccrueLeaveBalance(employee: Employee, leave_type: LeaveType, accrual_date: Date) {
+    # Получение или создание баланса
+    balance = get_or_create_leave_balance(employee, leave_type, accrual_date.year)
+    
+    # Расчет начисления
+    monthly_accrual = leave_type.accrual_rate
+    
+    # Проверка максимального остатка
+    if balance.accrued_days + monthly_accrual <= leave_type.max_accrual_days {
+      balance.accrued_days += monthly_accrual
+      balance.last_accrual_date = accrual_date
+      
+      # Логирование
+      LogHREvent(Custom, employee, {
+        "action": "leave_accrued",
+        "leave_type": leave_type.leave_code,
+        "accrued_days": monthly_accrual,
+        "total_balance": balance.available_days
+      }, accrual_date)
+      
+      emit Event.LeaveBalanceAccrued(employee.id, leave_type.id, monthly_accrual)
+    }
+  }
+
+  # Workflow для утверждения отпусков
+  workflow LeaveRequestApproval for LeaveRequest initial=Draft {
+    Draft -> Submitted on action SubmitRequest() if total_days > 0
+    Submitted -> PendingApproval on action StartApprovalProcess()
+    PendingApproval -> Approved on action CompleteApproval() if all_approvals_received()
+    PendingApproval -> Rejected on action RejectRequest()
+    * -> Cancelled on action CancelRequest() if request_status != Completed
+  }
+
+  # UI Forms
+  form WorkScheduleForm for WorkSchedule layout=2col {
+    group "Основная информация" {
+      schedule_name, description, schedule_type
+    }
+    
+    group "Стандартные параметры" {
+      standard_hours_per_day, standard_hours_per_week
+      standard_start_time, standard_end_time
+    }
+    
+    group "Рабочие дни" {
+      monday_hours, tuesday_hours, wednesday_hours
+      thursday_hours, friday_hours, saturday_hours, sunday_hours
+    }
+    
+    group "Перерывы" {
+      lunch_break_minutes, short_breaks_minutes
+    }
+    
+    group "Гибкость" {
+      flexible_start_window_minutes, flexible_end_window_minutes
+      core_hours_start, core_hours_end
+    }
+    
+    group "Сверхурочные" {
+      overtime_threshold_hours, overtime_multiplier
+    }
+    
+    group "Применимость" {
+      applicable_departments, applicable_positions
+    }
+  }
+
+  form LeaveRequestForm for LeaveRequest layout=2col {
+    group "Основная информация" {
+      employee, leave_type
+      start_date, end_date
+    }
+    
+    group "Детали" {
+      reason, emergency_request
+    }
+    
+    group "Замещение" {
+      substitute_employee, handover_notes
+    }
+    
+    group "Контакты" {
+      emergency_contact, available_for_contact
+    }
+    
+    group "Финансы" {
+      pay_advance_requested, advance_amount
+    }
+    
+    group "Документы" {
+      medical_certificate
+    }
+  }
+
+  list TimeClockEventList columns={employee.full_name,event_type,event_timestamp,location_type,device_type,status}
+       filters={employee,event_type,event_date,status,location_type}
+       sort=event_timestamp desc
+       page=100
+
+  list WorkSessionList columns={employee.full_name,work_date,start_time,end_time,actual_hours,overtime_hours,session_status}
+       filters={employee,work_date,session_status}
+       sort=work_date desc
+       page=50
+
+  list LeaveRequestList columns={request_number,employee.full_name,leave_type.leave_name,start_date,end_date,total_days,request_status}
+       filters={employee,leave_type,request_status,start_date}
+       sort=start_date desc
+       page=25
+
+  list AbsenceAlertList columns={alert_id,employee.full_name,alert_type,alert_date,minutes_late,severity,alert_status}
+       filters={employee,alert_type,alert_date,severity,alert_status}
+       sort=alert_date desc
+       page=50
+
+  list LeaveBalanceList columns={employee.full_name,leave_type.leave_name,balance_year,accrued_days,used_days,available_days}
+       filters={employee,leave_type,balance_year}
+       sort=employee.full_name asc
+       page=50
+} 

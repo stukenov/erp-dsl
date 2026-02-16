@@ -1,0 +1,96 @@
+module InvoiceProcessingAP {
+  doc = "Invoice Processing & AP Integration - обработка счетов и интеграция с AP"
+
+  entity VendorInvoice {
+    doc = "Счёт поставщика"
+    pk = id
+    
+    invoice_number : Code(unique, required)
+    vendor : Vendor(1)
+    purchase_order : PurchaseOrder(0..1)
+    
+    # Суммы
+    subtotal : Money(min=0, required)
+    tax_amount : Money(min=0, default=0)
+    total_amount : Money(calc=subtotal + tax_amount)
+    currency : Currency(1)
+    
+    # Даты
+    invoice_date : Date(required)
+    due_date : Date(required)
+    received_date : Date(auto_create)
+    
+    # Статус
+    status : Enum[Received,Matched,Approved,Rejected,Paid] = Received
+    
+    # 3-Way Match
+    three_way_match : ThreeWayMatch(0..1)
+    match_status : Enum[NotMatched,Matched,Exception] = NotMatched
+    
+    # Строки
+    invoice_lines : VendorInvoiceLine*
+    
+    # Документы
+    invoice_file : Attachment(1)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity VendorInvoiceLine {
+    doc = "Строка счёта поставщика"
+    pk = id
+    
+    invoice : VendorInvoice(1, backref=invoice_lines, cascade)
+    po_line : PurchaseOrderLine(0..1)
+    
+    line_number : Int(min=1, required)
+    description : Text(1..500, required)
+    quantity : Decimal(12,3, min=0, required)
+    unit_price : Money(required, min=0)
+    line_total : Money(calc=quantity * unit_price)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Действия
+  action ProcessInvoice(invoice: VendorInvoice) when invoice.status == Received {
+    if invoice.purchase_order {
+      # Попытка 3-Way Match
+      grn = get_goods_receipt_for_po(invoice.purchase_order)
+      if grn {
+        PerformThreeWayMatch(invoice.purchase_order, grn, invoice)
+        
+        if invoice.three_way_match.match_status == Matched {
+          invoice.status = Approved
+          create_ap_entry(invoice)
+        }
+      }
+    }
+    
+    emit Event.InvoiceProcessed(invoice.id, invoice.status)
+  }
+
+  # UI Forms
+  form VendorInvoiceForm for VendorInvoice layout=2col {
+    group "Основная информация" {
+      invoice_number, vendor, purchase_order
+    }
+    
+    group "Суммы" {
+      subtotal, tax_amount, total_amount, currency
+    }
+    
+    group "Даты" {
+      invoice_date, due_date
+    }
+    
+    group "Строки счёта" {
+      invoice_lines # Табличная часть
+    }
+  }
+
+  list VendorInvoiceList columns={invoice_number,vendor.vendor_name,total_amount,status,due_date}
+       filters={status,vendor,due_date}
+       sort=received_date desc
+       page=25
+} 

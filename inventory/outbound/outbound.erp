@@ -1,0 +1,248 @@
+module OutboundPickPackShip {
+  doc = "Outbound: Pick-Pack-Ship - исходящая логистика и отгрузка"
+
+  entity PickWave {
+    doc = "Волна комплектации"
+    pk = id
+    
+    wave_number : Code(auto_seq="WAVE-{YYYY}-{######}", unique, required)
+    warehouse : Warehouse(1)
+    
+    # Стратегия комплектации
+    pick_strategy : Enum[ByOrder,ByZone,MultiOrder,Batch] = ByOrder
+    
+    # Заказы в волне
+    sales_orders : SalesOrder[]
+    
+    # Статус
+    status : Enum[Created,Released,InProgress,Completed] = Created
+    
+    # Метрики
+    total_lines : Int(default=0)
+    total_picks : Int(default=0)
+    estimated_time_minutes : Int(default=0)
+    
+    # Назначение
+    assigned_pickers : User[]
+    
+    # Время
+    created_at : DateTime(auto_create)
+    released_at : DateTime
+    completed_at : DateTime
+  }
+
+  entity PickTask {
+    doc = "Задача комплектации"
+    pk = id
+    
+    task_number : Code(auto_seq="PICK-{YYYY}-{########}", unique, required)
+    wave : PickWave(1)
+    sales_order : SalesOrder(1)
+    
+    # Товар
+    item : Item(1)
+    pick_location : Location(1)
+    
+    # Количества
+    ordered_quantity : Decimal(15,6, min=0, required)
+    picked_quantity : Decimal(15,6, min=0, default=0)
+    
+    # Назначение
+    assigned_to : User(1)
+    
+    # Маршрут
+    pick_sequence : Int(min=1)
+    zone_sequence : Int(min=1)
+    
+    # Статус
+    status : Enum[Created,Assigned,InProgress,Picked,Short] = Created
+    
+    # Время
+    assigned_at : DateTime
+    started_at : DateTime
+    completed_at : DateTime
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity PackingStation {
+    doc = "Упаковочная станция"
+    pk = id
+    
+    station_code : Code(max=20, unique, required)
+    warehouse : Warehouse(1)
+    
+    # Оборудование
+    has_scale : Bool = false
+    has_scanner : Bool = true
+    has_printer : Bool = true
+    
+    # Возможности
+    max_weight_kg : Decimal(10,3, default=50)
+    supported_services : Enum[Standard,Express,Fragile,Hazmat][]
+    
+    # Статус
+    is_active : Bool = true
+    current_operator : User(0..1)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity ShipmentOrder {
+    doc = "Заказ на отгрузку"
+    pk = id
+    
+    shipment_number : Code(auto_seq="SHIP-{YYYY}-{######}", unique, required)
+    sales_order : SalesOrder(1)
+    warehouse : Warehouse(1)
+    
+    # Адресат
+    ship_to_address : Address(required)
+    
+    # Перевозчик
+    carrier : Text(max=200, required)
+    service_level : Enum[Standard,Express,NextDay,SameDay] = Standard
+    tracking_number : Text(max=100)
+    
+    # Упаковка
+    total_weight_kg : Decimal(10,3, min=0, default=0)
+    total_volume_m3 : Decimal(10,6, min=0, default=0)
+    package_count : Int(min=1, default=1)
+    
+    # Статус
+    status : Enum[Created,Packed,Labeled,Shipped,Delivered] = Created
+    
+    # Даты
+    ship_date : Date(required)
+    delivery_date : Date
+    
+    # Стоимость доставки
+    shipping_cost : Money(min=0, default=0)
+    
+    created_at : DateTime(auto_create)
+    shipped_at : DateTime
+  }
+
+  # Действия
+  action CreatePickWave(warehouse: Warehouse, orders: SalesOrder[], strategy: Enum[ByOrder,ByZone]) {
+    wave = create_pick_wave(warehouse, strategy)
+    wave.sales_orders = orders
+    
+    # Создание задач комплектации
+    for order in orders {
+      for line in order.lines {
+        pick_location = find_optimal_pick_location(line.item, warehouse)
+        
+        create_pick_task(wave, order, line.item, pick_location, line.quantity)
+      }
+    }
+    
+    # Оптимизация маршрута
+    optimize_pick_sequence(wave)
+    
+    wave.total_picks = count_pick_tasks(wave)
+    wave.estimated_time_minutes = calculate_pick_time(wave)
+    
+    emit Event.PickWaveCreated(wave.id, wave.total_picks)
+  }
+
+  action ExecutePick(pick_task: PickTask, actual_quantity: Decimal) {
+    pick_task.status = InProgress
+    pick_task.started_at = now()
+    
+    # Проверка доступного количества
+    available_qty = get_available_quantity(pick_task.item, pick_task.pick_location)
+    
+    if actual_quantity > available_qty {
+      pick_task.status = Short
+      pick_task.picked_quantity = available_qty
+    } else {
+      pick_task.picked_quantity = actual_quantity
+      pick_task.status = Picked
+    }
+    
+    # Резервирование товара
+    AllocateInventory(pick_task.item, pick_task.pick_location.warehouse, pick_task.picked_quantity, pick_task.sales_order.id)
+    
+    pick_task.completed_at = now()
+    
+    emit Event.PickCompleted(pick_task.id, pick_task.picked_quantity)
+  }
+
+  action PackOrder(sales_order: SalesOrder, packing_station: PackingStation) {
+    shipment = create_shipment_order(sales_order, sales_order.warehouse)
+    
+    # Расчёт веса и объёма
+    total_weight = 0
+    total_volume = 0
+    
+    for line in sales_order.lines {
+      total_weight += line.item.weight * line.quantity
+      total_volume += line.item.volume * line.quantity
+    }
+    
+    shipment.total_weight_kg = total_weight
+    shipment.total_volume_m3 = total_volume
+    
+    # Выбор оптимальной упаковки
+    package_type = suggest_package_type(total_weight, total_volume)
+    
+    # Генерация этикетки
+    generate_shipping_label(shipment)
+    
+    shipment.status = Packed
+    
+    emit Event.OrderPacked(sales_order.id, shipment.id)
+  }
+
+  action ShipOrder(shipment: ShipmentOrder) when shipment.status == Packed {
+    # Бронирование с перевозчиком
+    booking_result = book_with_carrier(shipment.carrier, shipment)
+    shipment.tracking_number = booking_result.tracking_number
+    
+    # Списание товара со склада
+    for line in shipment.sales_order.lines {
+      PostInventoryTransaction(
+        line.item,
+        shipment.warehouse,
+        -line.quantity,
+        Issue,
+        shipment.shipment_number
+      )
+    }
+    
+    shipment.status = Shipped
+    shipment.shipped_at = now()
+    
+    emit Event.OrderShipped(shipment.id, shipment.tracking_number)
+  }
+
+  # UI Forms
+  form PickWaveForm for PickWave layout=2col {
+    group "Основная информация" {
+      wave_number, warehouse, pick_strategy
+    }
+    
+    group "Заказы" {
+      sales_orders # Список заказов
+    }
+    
+    group "Назначение" {
+      assigned_pickers
+    }
+    
+    group "Метрики" {
+      total_lines, total_picks, estimated_time_minutes
+    }
+  }
+
+  list PickTaskList columns={task_number,item.item_code,pick_location.location_code,ordered_quantity,status}
+       filters={status,assigned_to,wave}
+       sort=pick_sequence asc
+       page=50
+
+  list ShipmentOrderList columns={shipment_number,sales_order.order_number,carrier,status,ship_date}
+       filters={status,carrier,ship_date}
+       sort=created_at desc
+       page=25
+} 

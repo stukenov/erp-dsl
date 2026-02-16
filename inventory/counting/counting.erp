@@ -1,0 +1,254 @@
+module InventoryCounting {
+  doc = "Inventory Counting - инвентаризация и подсчёты запасов"
+
+  entity CycleCountPlan {
+    doc = "План циклических подсчётов"
+    pk = id
+    
+    plan_name : Text(1..200, required)
+    warehouse : Warehouse(1)
+    
+    # Стратегия подсчётов
+    count_strategy : Enum[ABC,Random,ByLocation,ByItem] = ABC
+    
+    # Частота для ABC классов
+    class_a_frequency_days : Int(min=1, max=365, default=30)
+    class_b_frequency_days : Int(min=1, max=365, default=60)
+    class_c_frequency_days : Int(min=1, max=365, default=90)
+    
+    # Настройки
+    blind_count : Bool = true # Не показывать ожидаемое количество
+    require_recount : Bool = true # Требовать пересчёт при расхождениях
+    
+    is_active : Bool = true
+    created_at : DateTime(auto_create)
+    created_by : User(1)
+  }
+
+  entity CountOrder {
+    doc = "Заказ на подсчёт"
+    pk = id
+    
+    count_number : Code(auto_seq="CNT-{YYYY}-{######}", unique, required)
+    warehouse : Warehouse(1)
+    count_type : Enum[Cycle,Physical,Spot,Adjustment] = Cycle
+    
+    # Область подсчёта
+    locations : Location[]
+    items : Item[]
+    
+    # Статус
+    status : Enum[Created,Released,InProgress,Completed,Cancelled] = Created
+    
+    # Назначение
+    assigned_counters : User[]
+    
+    # Сроки
+    scheduled_date : Date(required)
+    started_at : DateTime
+    completed_at : DateTime
+    
+    # Результаты
+    total_items_counted : Int(default=0)
+    variances_found : Int(default=0)
+    
+    created_at : DateTime(auto_create)
+    created_by : User(1)
+  }
+
+  entity CountTask {
+    doc = "Задача подсчёта"
+    pk = id
+    
+    count_order : CountOrder(1)
+    item : Item(1)
+    location : Location(1)
+    
+    # Ожидаемое количество (скрыто при blind count)
+    expected_quantity : Decimal(15,6, default=0)
+    
+    # Подсчёты
+    first_count : Decimal(15,6)
+    second_count : Decimal(15,6)
+    final_count : Decimal(15,6)
+    
+    # Назначение
+    first_counter : User(1)
+    second_counter : User(0..1)
+    
+    # Статус
+    status : Enum[Created,FirstCount,SecondCount,Completed,Variance] = Created
+    
+    # Расхождения
+    has_variance : Bool(calc=abs(final_count - expected_quantity) > 0.001)
+    variance_quantity : Decimal(15,6, calc=final_count - expected_quantity)
+    variance_reason : Text(max=500)
+    
+    # Время
+    first_count_at : DateTime
+    second_count_at : DateTime
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity CountVariance {
+    doc = "Расхождения при подсчёте"
+    pk = id
+    
+    count_task : CountTask(1)
+    
+    # Расхождение
+    variance_quantity : Decimal(15,6, required)
+    variance_value : Money(calc=variance_quantity * count_task.item.average_cost)
+    
+    # Классификация
+    variance_type : Enum[Overage,Shortage,Damage,Theft,SystemError] = Shortage
+    root_cause : Text(max=1000)
+    
+    # Утверждение
+    approved : Bool = false
+    approved_by : User(0..1)
+    approval_date : Date
+    
+    # Корректировка
+    adjustment_posted : Bool = false
+    adjustment_reference : Text(max=100)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Действия
+  action GenerateCycleCounts(plan: CycleCountPlan, count_date: Date) {
+    # Получение товаров для подсчёта по ABC классам
+    items_to_count = []
+    
+    # Класс A - каждые 30 дней
+    class_a_items = get_items_due_for_count(plan.warehouse, "A", plan.class_a_frequency_days, count_date)
+    items_to_count.addAll(class_a_items)
+    
+    # Класс B - каждые 60 дней
+    class_b_items = get_items_due_for_count(plan.warehouse, "B", plan.class_b_frequency_days, count_date)
+    items_to_count.addAll(class_b_items)
+    
+    # Класс C - каждые 90 дней
+    class_c_items = get_items_due_for_count(plan.warehouse, "C", plan.class_c_frequency_days, count_date)
+    items_to_count.addAll(class_c_items)
+    
+    # Создание заказа на подсчёт
+    if items_to_count.count() > 0 {
+      count_order = create_count_order(plan.warehouse, count_date, items_to_count)
+      
+      # Создание задач подсчёта
+      for item in items_to_count {
+        locations = get_item_locations(item, plan.warehouse)
+        for location in locations {
+          create_count_task(count_order, item, location, plan.blind_count)
+        }
+      }
+      
+      emit Event.CycleCountGenerated(count_order.id, items_to_count.count())
+    }
+  }
+
+  action ExecuteCount(count_task: CountTask, counter: User, counted_quantity: Decimal) {
+    if count_task.status == Created {
+      # Первый подсчёт
+      count_task.first_count = counted_quantity
+      count_task.first_counter = counter
+      count_task.first_count_at = now()
+      count_task.status = FirstCount
+      
+      # Проверка необходимости пересчёта
+      if abs(counted_quantity - count_task.expected_quantity) > get_variance_threshold() {
+        count_task.status = SecondCount
+        assign_second_counter(count_task)
+      } else {
+        count_task.final_count = counted_quantity
+        count_task.status = Completed
+      }
+      
+    } else if count_task.status == SecondCount {
+      # Второй подсчёт
+      count_task.second_count = counted_quantity
+      count_task.second_counter = counter
+      count_task.second_count_at = now()
+      
+      # Определение финального количества
+      if abs(count_task.first_count - count_task.second_count) <= 0.001 {
+        count_task.final_count = counted_quantity
+        count_task.status = Completed
+      } else {
+        # Требуется вмешательство супервизора
+        count_task.status = Variance
+        create_variance_investigation(count_task)
+      }
+    }
+    
+    # Создание расхождения если есть
+    if count_task.has_variance && count_task.status == Completed {
+      create_count_variance(count_task)
+    }
+    
+    emit Event.CountExecuted(count_task.id, counted_quantity)
+  }
+
+  action PostCountAdjustment(variance: CountVariance) when variance.approved {
+    # Создание корректирующей проводки
+    adjustment_quantity = variance.variance_quantity
+    
+    if adjustment_quantity > 0 {
+      # Оприходование излишков
+      PostInventoryTransaction(
+        variance.count_task.item,
+        variance.count_task.location.warehouse,
+        adjustment_quantity,
+        Adjustment,
+        "COUNT-" + variance.count_task.count_order.count_number
+      )
+    } else {
+      # Списание недостач
+      PostInventoryTransaction(
+        variance.count_task.item,
+        variance.count_task.location.warehouse,
+        adjustment_quantity,
+        Adjustment,
+        "COUNT-" + variance.count_task.count_order.count_number
+      )
+    }
+    
+    variance.adjustment_posted = true
+    variance.adjustment_reference = "COUNT-" + variance.count_task.count_order.count_number
+    
+    # Обновление даты последнего подсчёта
+    balance = get_inventory_balance(variance.count_task.item, variance.count_task.location.warehouse)
+    balance.last_count_date = today()
+    
+    emit Event.CountAdjustmentPosted(variance.id, adjustment_quantity)
+  }
+
+  # UI Forms
+  form CountOrderForm for CountOrder layout=2col {
+    group "Основная информация" {
+      count_number, warehouse, count_type
+      scheduled_date
+    }
+    
+    group "Область подсчёта" {
+      locations, items
+    }
+    
+    group "Назначение" {
+      assigned_counters
+    }
+  }
+
+  list CountTaskList columns={count_order.count_number,item.item_code,location.location_code,expected_quantity,final_count,status}
+       filters={status,count_order,first_counter,has_variance}
+       sort=created_at asc
+       page=50
+
+  list CountVarianceList columns={count_task.item.item_code,variance_quantity,variance_value,variance_type,approved}
+       filters={variance_type,approved,count_task.count_order}
+       sort=created_at desc
+       page=25
+} 

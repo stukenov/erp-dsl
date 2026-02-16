@@ -1,0 +1,1016 @@
+module HRGovernanceRiskCompliance {
+  doc = "Governance, Risk & Compliance - управление рисками и соответствие требованиям в HR"
+
+  # 1. SoD (Segregation of Duties) Templates
+  entity HRRole {
+    doc = "HR роли для разделения обязанностей"
+    pk = id
+    
+    # Основная информация
+    role_code : Code(max=20, unique, required)
+    role_name : Text(1..200, required, i18n)
+    description : Text(max=1000, i18n)
+    
+    # Категория роли
+    role_category : Enum[HR,Payroll,Finance,IT,Legal,Management,Employee] = HR
+    role_level : Enum[Operational,Supervisory,Management,Executive] = Operational
+    
+    # Разрешения
+    permissions : HRPermission[]
+    
+    # Ограничения
+    max_users : Int(min=1, default=1) # Максимальное количество пользователей с этой ролью
+    requires_approval : Bool = false # Требует утверждения для назначения
+    
+    # Несовместимые роли (SoD)
+    conflicting_roles : HRRole[] # Роли, несовместимые с данной
+    
+    # Применимость
+    applicable_legal_entities : Company[]
+    applicable_departments : Department[]
+    
+    # Статус
+    is_active : Bool = true
+    effective_from : Date(required, default=today())
+    effective_to : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity HRPermission {
+    doc = "Разрешения в HR системе"
+    pk = id
+    
+    hr_role : HRRole(1, backref=permissions, cascade)
+    
+    # Ресурс и действие
+    resource : Enum[Employee,Position,Department,Payroll,Leave,Benefits,Reports,Settings,Audit] = Employee
+    action : Enum[Create,Read,Update,Delete,Approve,Export,Import,Configure] = Read
+    
+    # Ограничения доступа
+    scope : Enum[Own,Department,Company,All] = Own
+    conditions : Json # Дополнительные условия доступа
+    
+    # Временные ограничения
+    time_restrictions : Json # Ограничения по времени доступа
+    
+    # Статус
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity UserRoleAssignment {
+    doc = "Назначение ролей пользователям"
+    pk = id
+    
+    user : User(1)
+    hr_role : HRRole(1)
+    
+    # Назначение
+    assigned_by : User(1)
+    assignment_date : Date(required, default=today())
+    assignment_reason : Text(max=500)
+    
+    # Период действия
+    effective_from : Date(required, default=today())
+    effective_to : Date
+    
+    # Утверждение (если требуется)
+    approved_by : User(0..1)
+    approval_date : Date
+    approval_status : Enum[Pending,Approved,Rejected] = Approved
+    
+    # Статус
+    is_active : Bool = true
+    
+    # Ограничения
+    access_restrictions : Json # Дополнительные ограничения для конкретного пользователя
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity SoDViolation {
+    doc = "Нарушения разделения обязанностей"
+    pk = id
+    
+    # Основная информация
+    violation_id : Code(auto_seq="SOD-{YYYY}-{#####}", unique)
+    user : User(1)
+    
+    # Конфликтующие роли
+    role_1 : HRRole(1)
+    role_2 : HRRole(1)
+    
+    # Тип нарушения
+    violation_type : Enum[ConflictingRoles,ExcessivePermissions,UnauthorizedAccess,PolicyViolation] = ConflictingRoles
+    
+    # Описание
+    violation_description : Text(1..1000, required)
+    risk_level : Enum[Low,Medium,High,Critical] = Medium
+    
+    # Обнаружение
+    detected_date : Date(required, default=today())
+    detected_by : Enum[System,Audit,Manual] = System
+    detection_method : Text(max=500)
+    
+    # Статус
+    violation_status : Enum[Open,InReview,Resolved,Accepted,Dismissed] = Open
+    
+    # Обработка
+    assigned_to : User(0..1)
+    resolution_plan : Text(max=2000)
+    resolution_date : Date
+    resolution_notes : Text(max=1000)
+    
+    # Последствия
+    business_impact : Text(max=1000)
+    compliance_impact : Text(max=1000)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # 2. e-Приказ Generator
+  entity HROrderTemplate {
+    doc = "Шаблоны приказов по кадрам"
+    pk = id
+    
+    # Основная информация
+    template_code : Code(max=20, unique, required)
+    template_name : Text(1..200, required, i18n)
+    description : Text(max=1000, i18n)
+    
+    # Тип приказа
+    order_type : Enum[Hiring,Termination,Transfer,Promotion,Vacation,SickLeave,Disciplinary,SalaryChange,Other] = Hiring
+    
+    # Правовая база
+    legal_basis : Text(max=500) # Ссылка на законодательство
+    gost_compliance : Bool = true # Соответствие ГОСТ 34-97
+    
+    # Шаблон документа
+    template_format : Enum[Word,PDF,HTML,RTF] = Word
+    template_content : Text(max=50000) # Содержимое шаблона
+    template_file : Attachment(0..1)
+    
+    # Переменные шаблона
+    template_variables : HROrderVariable[]
+    
+    # Workflow утверждения
+    requires_approval : Bool = true
+    approval_levels : Int(min=1, max=5, default=1)
+    
+    # Применимость
+    applicable_countries : Code[]
+    applicable_legal_entities : Company[]
+    
+    # Статус
+    is_active : Bool = true
+    version : Text(max=20, default="1.0")
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity HROrderVariable {
+    doc = "Переменные в шаблонах приказов"
+    pk = id
+    
+    template : HROrderTemplate(1, backref=template_variables, cascade)
+    
+    # Переменная
+    variable_name : Text(1..100, required)
+    variable_description : Text(max=500)
+    
+    # Тип данных
+    data_type : Enum[Text,Number,Date,Boolean,Employee,Position,Department] = Text
+    
+    # Источник данных
+    data_source : Enum[Employee,Position,Department,Manual,System,Calculation] = Manual
+    data_source_field : Text(max=100) # Поле источника данных
+    
+    # Валидация
+    is_required : Bool = true
+    validation_rules : Text(max=500)
+    
+    # Значение по умолчанию
+    default_value : Text(max=500)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity HROrder {
+    doc = "Приказы по кадрам"
+    pk = id
+    
+    # Основная информация
+    order_number : Code(auto_seq="ПР-{YYYY}-{####}", unique)
+    order_type : Enum[Hiring,Termination,Transfer,Promotion,Vacation,SickLeave,Disciplinary,SalaryChange,Other] = Hiring
+    template : HROrderTemplate(1)
+    
+    # Содержание
+    order_title : Text(1..500, required)
+    order_content : Text(max=10000, required)
+    
+    # Субъекты приказа
+    primary_employee : Employee(1)
+    affected_employees : Employee[] # Дополнительные сотрудники
+    
+    # Даты
+    order_date : Date(required, default=today())
+    effective_date : Date(required)
+    expiry_date : Date # Для временных приказов
+    
+    # Статус
+    order_status : Enum[Draft,PendingApproval,Approved,Signed,Published,Cancelled] = Draft
+    
+    # Workflow утверждения
+    approval_workflow : HROrderApprovalWorkflow(0..1)
+    
+    # Подписание
+    signed_by : User(0..1) # Руководитель, подписавший приказ
+    signature_date : Date
+    digital_signature : Text(max=1000) # КЭП
+    
+    # Документы
+    generated_document : Attachment(0..1)
+    supporting_documents : Attachment[]
+    
+    # Исполнение
+    execution_status : Enum[NotStarted,InProgress,Completed,Cancelled] = NotStarted
+    execution_date : Date
+    execution_notes : Text(max=1000)
+    
+    # Связанные объекты
+    related_leave_request : LeaveRequest(0..1)
+    related_contract : EmploymentContract(0..1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity HROrderApprovalWorkflow {
+    doc = "Workflow утверждения приказов"
+    pk = id
+    
+    hr_order : HROrder(1, backref=approval_workflow, cascade)
+    
+    # Этапы утверждения
+    approval_steps : HROrderApprovalStep[]
+    current_step : Int(min=1, default=1)
+    
+    # Общий статус
+    workflow_status : Enum[InProgress,Approved,Rejected,Cancelled] = InProgress
+    
+    # Временные рамки
+    started_date : Date(required, default=today())
+    completed_date : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity HROrderApprovalStep {
+    doc = "Этапы утверждения приказов"
+    pk = id
+    
+    approval_workflow : HROrderApprovalWorkflow(1, backref=approval_steps, cascade)
+    
+    # Порядок утверждения
+    step_number : Int(min=1, required)
+    approver : User(1)
+    approver_role : Enum[DirectManager,HRManager,DepartmentHead,Legal,CEO] = HRManager
+    
+    # Статус этапа
+    step_status : Enum[Pending,Approved,Rejected,Skipped] = Pending
+    
+    # Результат
+    decision_date : Date
+    decision_notes : Text(max=1000)
+    
+    # Сроки
+    due_date : Date(calc=approval_workflow.started_date + 3.days)
+    is_overdue : Bool(calc=due_date < today() && step_status == Pending)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # 3. PDPL / GDPR Mode
+  entity DataProcessingPurpose {
+    doc = "Цели обработки персональных данных"
+    pk = id
+    
+    purpose_code : Code(max=20, unique, required)
+    purpose_name : Text(1..200, required, i18n)
+    description : Text(max=2000, i18n)
+    
+    # Правовое основание
+    legal_basis : Enum[Consent,Contract,LegalObligation,VitalInterests,PublicTask,LegitimateInterests] = Contract
+    legal_basis_description : Text(max=1000)
+    
+    # Категории данных
+    data_categories : Enum[PersonalData,SensitiveData,BiometricData,HealthData,FinancialData,PerformanceData][]
+    
+    # Период хранения
+    retention_period_months : Int(min=1, max=1200, required)
+    retention_justification : Text(max=1000)
+    
+    # Передача третьим лицам
+    third_party_sharing : Bool = false
+    third_party_details : Text(max=1000)
+    
+    # Применимость
+    applicable_countries : Code[]
+    applicable_regulations : Enum[GDPR,PDPL,CCPA,LGPD,Other][]
+    
+    # Статус
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity DataSubjectRequest {
+    doc = "Запросы субъектов данных (GDPR/PDPL права)"
+    pk = id
+    
+    # Основная информация
+    request_number : Code(auto_seq="DSR-{YYYY}-{#####}", unique)
+    employee : Employee(1)
+    
+    # Тип запроса
+    request_type : Enum[Access,Rectification,Erasure,Restriction,Portability,Objection,WithdrawConsent] = Access
+    
+    # Описание запроса
+    request_description : Text(1..2000, required)
+    specific_data_requested : Text(max=1000) # Конкретные данные
+    
+    # Статус
+    request_status : Enum[Received,UnderReview,InProgress,Completed,Rejected,Cancelled] = Received
+    
+    # Обработка
+    assigned_to : User(1) # DPO или HR
+    received_date : Date(required, default=today())
+    due_date : Date(calc=received_date + 30.days) # 30 дней по GDPR
+    
+    # Верификация личности
+    identity_verified : Bool = false
+    verification_method : Text(max=200)
+    verification_date : Date
+    
+    # Ответ
+    response_date : Date
+    response_method : Enum[Email,Post,InPerson,Portal] = Email
+    response_document : Attachment(0..1)
+    response_notes : Text(max=2000)
+    
+    # Отклонение
+    rejection_reason : Text(max=1000)
+    rejection_legal_basis : Text(max=1000)
+    
+    # Сложность
+    is_complex_request : Bool = false # Требует продления срока
+    extension_granted : Bool = false
+    extended_due_date : Date
+    
+    # Плата
+    fee_required : Bool = false
+    fee_amount : Money(min=0, default=0)
+    currency : Currency(1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity DataBreach {
+    doc = "Инциденты нарушения защиты персональных данных"
+    pk = id
+    
+    # Основная информация
+    breach_id : Code(auto_seq="BR-{YYYY}-{####}", unique)
+    breach_title : Text(1..200, required)
+    
+    # Обнаружение
+    discovered_date : DateTime(required)
+    discovered_by : User(1)
+    discovery_method : Enum[InternalAudit,EmployeeReport,SystemAlert,ExternalReport,Other] = SystemAlert
+    
+    # Характеристики нарушения
+    breach_type : Enum[UnauthorizedAccess,DataLoss,DataTheft,SystemHack,HumanError,PhysicalTheft,Other] = UnauthorizedAccess
+    
+    # Затронутые данные
+    affected_data_categories : Enum[PersonalData,SensitiveData,BiometricData,HealthData,FinancialData][]
+    affected_employees_count : Int(min=1, required)
+    affected_employees : Employee[]
+    
+    # Описание инцидента
+    incident_description : Text(1..5000, required)
+    root_cause : Text(max=2000)
+    
+    # Серьезность
+    severity_level : Enum[Low,Medium,High,Critical] = Medium
+    risk_assessment : Text(max=2000)
+    
+    # Уведомление регулятора
+    regulator_notification_required : Bool = false
+    regulator_notified : Bool = false
+    regulator_notification_date : DateTime
+    notification_reference : Text(max=200)
+    
+    # Уведомление субъектов данных
+    data_subjects_notification_required : Bool = false
+    data_subjects_notified : Bool = false
+    notification_method : Enum[Email,Post,Website,Media] = Email
+    notification_date : Date
+    
+    # Меры по устранению
+    containment_actions : Text(max=2000)
+    remediation_actions : Text(max=2000)
+    preventive_measures : Text(max=2000)
+    
+    # Статус
+    breach_status : Enum[Open,Contained,Resolved,Closed] = Open
+    
+    # Ответственные
+    incident_manager : User(1)
+    dpo_involved : Bool = true
+    legal_involved : Bool = false
+    
+    # Временные рамки
+    containment_date : DateTime
+    resolution_date : DateTime
+    
+    # Стоимость
+    estimated_cost : Money(min=0, default=0)
+    actual_cost : Money(min=0, default=0)
+    currency : Currency(1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity DataProtectionImpactAssessment {
+    doc = "Оценка влияния на защиту данных (DPIA)"
+    pk = id
+    
+    # Основная информация
+    dpia_title : Text(1..200, required)
+    dpia_reference : Code(auto_seq="DPIA-{YYYY}-{###}", unique)
+    
+    # Процесс или система
+    process_description : Text(1..5000, required)
+    system_involved : Text(max=500)
+    
+    # Необходимость DPIA
+    high_risk_processing : Bool = true
+    dpia_trigger : Text(max=1000) # Что вызвало необходимость DPIA
+    
+    # Категории данных
+    personal_data_categories : Enum[PersonalData,SensitiveData,BiometricData,HealthData,CriminalData][]
+    data_subjects_categories : Text(max=1000)
+    
+    # Цели обработки
+    processing_purposes : DataProcessingPurpose[]
+    legal_basis : Enum[Consent,Contract,LegalObligation,VitalInterests,PublicTask,LegitimateInterests][]
+    
+    # Оценка рисков
+    privacy_risks : Text(max=5000)
+    risk_level : Enum[Low,Medium,High,VeryHigh] = Medium
+    
+    # Меры защиты
+    security_measures : Text(max=5000)
+    organizational_measures : Text(max=5000)
+    
+    # Консультации
+    dpo_consulted : Bool = true
+    dpo_advice : Text(max=2000)
+    stakeholders_consulted : Text(max=1000)
+    
+    # Статус
+    dpia_status : Enum[Draft,UnderReview,Approved,RequiresRevision] = Draft
+    
+    # Ответственные
+    conducted_by : User(1)
+    reviewed_by : User(0..1)
+    approved_by : User(0..1)
+    
+    # Даты
+    start_date : Date(required, default=today())
+    completion_date : Date
+    review_date : Date # Следующий пересмотр
+    
+    # Результат
+    processing_approved : Bool = false
+    conditions_for_approval : Text(max=2000)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # 4. Audit Trail Vault
+  entity AuditLog {
+    doc = "Журнал аудита всех действий в HR системе"
+    pk = id
+    
+    # Основная информация
+    log_id : Code(unique, required, auto_seq="AL-{YYYY}-{############}")
+    
+    # Временная метка
+    timestamp : DateTime(auto_create)
+    
+    # Пользователь
+    user : User(1)
+    user_role : Text(max=100) # Роль на момент действия
+    session_id : Text(max=100)
+    
+    # Действие
+    action : Enum[Create,Read,Update,Delete,Login,Logout,Export,Import,Approve,Reject,Sign,Print] = Read
+    resource_type : Enum[Employee,Position,Department,Payroll,Leave,Order,Document,Report,System] = Employee
+    resource_id : Text(max=100) # ID ресурса
+    
+    # Контекст
+    module : Text(max=100) # HR модуль
+    function : Text(max=200) # Конкретная функция
+    
+    # Данные
+    old_values : Json # Значения до изменения
+    new_values : Json # Значения после изменения
+    affected_fields : Text[] # Измененные поля
+    
+    # Технические детали
+    ip_address : Text(max=45)
+    user_agent : Text(max=500)
+    request_method : Text(max=10) # GET, POST, PUT, DELETE
+    request_url : Text(max=1000)
+    
+    # Результат
+    result : Enum[Success,Failure,Error] = Success
+    error_message : Text(max=1000)
+    response_code : Int
+    
+    # Безопасность
+    is_sensitive_operation : Bool = false
+    requires_retention : Bool = true
+    
+    # Хеширование для целостности
+    record_hash : Text(max=256) # SHA-256 хеш записи
+    previous_hash : Text(max=256) # Хеш предыдущей записи (blockchain-style)
+    
+    # Статус
+    is_archived : Bool = false
+    retention_until : Date # До какой даты хранить
+  }
+
+  entity ComplianceCheck {
+    doc = "Проверки соответствия требованиям"
+    pk = id
+    
+    # Основная информация
+    check_name : Text(1..200, required)
+    check_code : Code(max=20, unique, required)
+    
+    # Тип проверки
+    compliance_area : Enum[DataProtection,LaborLaw,TaxCompliance,AuditTrail,AccessControl,Segregation] = DataProtection
+    regulation : Enum[GDPR,PDPL,CCPA,SOX,ISO27001,LocalLaw] = GDPR
+    
+    # Описание
+    check_description : Text(max=2000)
+    control_objective : Text(max=1000)
+    
+    # Частота
+    frequency : Enum[Daily,Weekly,Monthly,Quarterly,Annual,OnDemand] = Monthly
+    
+    # Автоматизация
+    is_automated : Bool = false
+    automation_script : Text(max=5000) # SQL/код проверки
+    
+    # Критерии
+    pass_criteria : Text(max=1000)
+    fail_criteria : Text(max=1000)
+    
+    # Ответственные
+    owner : User(1)
+    reviewer : User(0..1)
+    
+    # Статус
+    is_active : Bool = true
+    
+    # История проверок
+    check_results : ComplianceCheckResult[]
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity ComplianceCheckResult {
+    doc = "Результаты проверок соответствия"
+    pk = id
+    
+    compliance_check : ComplianceCheck(1, backref=check_results, cascade)
+    
+    # Выполнение проверки
+    check_date : Date(required, default=today())
+    performed_by : User(1)
+    
+    # Результат
+    check_result : Enum[Pass,Fail,Warning,NotApplicable] = Pass
+    score : Decimal(5,2, min=0, max=100) # Процент соответствия
+    
+    # Детали
+    findings : Text(max=5000) # Обнаруженные проблемы
+    evidence : Text(max=2000) # Доказательства
+    
+    # Несоответствия
+    violations_count : Int(min=0, default=0)
+    critical_violations : Int(min=0, default=0)
+    
+    # Рекомендации
+    recommendations : Text(max=2000)
+    remediation_required : Bool = false
+    remediation_deadline : Date
+    
+    # Статус
+    is_final : Bool = false
+    reviewed : Bool = false
+    reviewed_by : User(0..1)
+    review_date : Date
+    
+    # Связанные действия
+    corrective_actions : ComplianceCorrectiveAction[]
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity ComplianceCorrectiveAction {
+    doc = "Корректирующие действия по результатам проверок"
+    pk = id
+    
+    check_result : ComplianceCheckResult(1, backref=corrective_actions, cascade)
+    
+    # Действие
+    action_title : Text(1..200, required)
+    action_description : Text(1..2000, required)
+    
+    # Приоритет
+    priority : Enum[Low,Medium,High,Critical] = Medium
+    
+    # Ответственность
+    assigned_to : User(1)
+    assigned_by : User(1)
+    
+    # Сроки
+    due_date : Date(required)
+    completed_date : Date
+    
+    # Статус
+    action_status : Enum[Open,InProgress,Completed,Overdue,Cancelled] = Open
+    
+    # Результат
+    completion_notes : Text(max=1000)
+    effectiveness : Enum[Effective,PartiallyEffective,Ineffective] = Effective
+    
+    # Проверка выполнения
+    verified_by : User(0..1)
+    verification_date : Date
+    verification_notes : Text(max=1000)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Действия модуля Governance
+  action AssignHRRole(user: User, role: HRRole, assigned_by: User, assignment_reason: Text) {
+    # Проверка конфликтов SoD
+    existing_roles = get_user_roles(user)
+    for existing_role in existing_roles {
+      if role in existing_role.conflicting_roles {
+        create_sod_violation(user, existing_role, role, "Conflicting role assignment")
+        throw "Role assignment would create SoD violation"
+      }
+    }
+    
+    # Проверка лимитов ролей
+    current_assignees = count_role_assignees(role)
+    if current_assignees >= role.max_users {
+      throw "Maximum users for this role exceeded"
+    }
+    
+    # Создание назначения
+    assignment = create_role_assignment(user, role, assigned_by, assignment_reason)
+    
+    # Логирование
+    LogHREvent(Custom, null, {
+      "action": "role_assigned",
+      "user": user.name,
+      "role": role.role_code,
+      "assigned_by": assigned_by.name
+    }, today())
+    
+    emit Event.HRRoleAssigned(user.id, role.id, assigned_by.id)
+  }
+
+  action GenerateHROrder(template: HROrderTemplate, employee: Employee, order_data: Json, created_by: User) {
+    # Создание приказа
+    order = create_hr_order(template, employee, order_data, created_by)
+    
+    # Заполнение переменных шаблона
+    filled_content = fill_template_variables(template, employee, order_data)
+    order.order_content = filled_content
+    
+    # Генерация номера приказа
+    order.order_number = generate_order_number(template.order_type)
+    
+    # Запуск workflow утверждения
+    if template.requires_approval {
+      workflow = create_order_approval_workflow(order)
+      start_approval_workflow(workflow)
+    }
+    
+    # Генерация документа
+    document = generate_order_document(order, template)
+    order.generated_document = document
+    
+    # Логирование
+    LogHREvent(Custom, employee, {
+      "action": "hr_order_generated",
+      "order_type": order.order_type,
+      "order_number": order.order_number,
+      "template": template.template_code
+    }, order.effective_date)
+    
+    emit Event.HROrderGenerated(order.id, order.order_number, employee.id)
+  }
+
+  action ProcessDataSubjectRequest(request: DataSubjectRequest, assigned_to: User) {
+    # Назначение обработчика
+    request.assigned_to = assigned_to
+    request.request_status = UnderReview
+    
+    # Верификация личности
+    if !request.identity_verified {
+      initiate_identity_verification(request)
+    }
+    
+    # Определение сложности запроса
+    if is_complex_request(request) {
+      request.is_complex_request = true
+      request.extended_due_date = request.due_date + 60.days
+    }
+    
+    # Автоматическая обработка для простых запросов
+    if request.request_type == Access && !request.is_complex_request {
+      data_export = generate_employee_data_export(request.employee)
+      request.response_document = data_export
+      request.request_status = Completed
+      request.response_date = today()
+    }
+    
+    # Логирование
+    LogHREvent(Custom, request.employee, {
+      "action": "data_subject_request_processed",
+      "request_type": request.request_type,
+      "request_number": request.request_number
+    }, today())
+    
+    emit Event.DataSubjectRequestProcessed(request.id, request.request_type)
+  }
+
+  action ReportDataBreach(breach_data: Json, discovered_by: User) {
+    # Создание инцидента
+    breach = create_data_breach(breach_data, discovered_by)
+    
+    # Оценка серьезности
+    breach.severity_level = assess_breach_severity(breach_data)
+    
+    # Определение требований уведомления
+    if requires_regulator_notification(breach) {
+      breach.regulator_notification_required = true
+      schedule_regulator_notification(breach)
+    }
+    
+    if requires_data_subjects_notification(breach) {
+      breach.data_subjects_notification_required = true
+      schedule_data_subjects_notification(breach)
+    }
+    
+    # Немедленные меры
+    initiate_containment_actions(breach)
+    
+    # Уведомление команды реагирования
+    notify_incident_response_team(breach)
+    
+    # Логирование (с повышенной защитой)
+    LogHREvent(Custom, null, {
+      "action": "data_breach_reported",
+      "breach_id": breach.breach_id,
+      "severity": breach.severity_level,
+      "affected_count": breach.affected_employees_count
+    }, today())
+    
+    emit Event.DataBreachReported(breach.id, breach.severity_level)
+  }
+
+  action RunComplianceCheck(check: ComplianceCheck, performed_by: User) {
+    # Создание результата проверки
+    result = create_check_result(check, performed_by)
+    
+    # Выполнение проверки
+    if check.is_automated {
+      check_outcome = execute_automated_check(check)
+      result.check_result = check_outcome.result
+      result.score = check_outcome.score
+      result.findings = check_outcome.findings
+    } else {
+      # Ручная проверка - устанавливаем статус для заполнения
+      result.check_result = Pass # Будет обновлено вручную
+    }
+    
+    # Анализ результатов
+    if result.check_result == Fail {
+      result.remediation_required = true
+      result.remediation_deadline = today() + 30.days
+      
+      # Создание корректирующих действий
+      create_corrective_actions(result)
+    }
+    
+    # Уведомления
+    if result.critical_violations > 0 {
+      notify_compliance_team(result)
+    }
+    
+    # Логирование
+    LogHREvent(Custom, null, {
+      "action": "compliance_check_executed",
+      "check_code": check.check_code,
+      "result": result.check_result,
+      "score": result.score
+    }, today())
+    
+    emit Event.ComplianceCheckCompleted(check.id, result.id, result.check_result)
+  }
+
+  action LogAuditEvent(user: User, action: Enum[Create,Read,Update,Delete], resource_type: Enum[Employee,Payroll], resource_id: Text, old_values: Json, new_values: Json) {
+    # Создание записи аудита
+    log_entry = create_audit_log(user, action, resource_type, resource_id, old_values, new_values)
+    
+    # Определение чувствительности операции
+    log_entry.is_sensitive_operation = is_sensitive_operation(action, resource_type)
+    
+    # Расчет хеша для целостности
+    log_entry.record_hash = calculate_record_hash(log_entry)
+    
+    # Связывание с предыдущей записью (blockchain-style)
+    previous_log = get_last_audit_log()
+    if previous_log {
+      log_entry.previous_hash = previous_log.record_hash
+    }
+    
+    # Определение срока хранения
+    log_entry.retention_until = calculate_retention_date(log_entry)
+    
+    # Немедленное архивирование критических операций
+    if log_entry.is_sensitive_operation {
+      archive_to_secure_storage(log_entry)
+    }
+  }
+
+  # Workflow для утверждения приказов
+  workflow HROrderApproval for HROrder initial=Draft {
+    Draft -> PendingApproval on action SubmitForApproval()
+    PendingApproval -> Approved on action ApproveOrder() if all_approvals_received()
+    PendingApproval -> Draft on action RejectOrder()
+    Approved -> Signed on action SignOrder() if signed_by != null
+    Signed -> Published on action PublishOrder()
+    * -> Cancelled on action CancelOrder()
+  }
+
+  # UI Forms
+  form HRRoleForm for HRRole layout=2col {
+    group "Основная информация" {
+      role_code, role_name, description
+      role_category, role_level
+    }
+    
+    group "Ограничения" {
+      max_users, requires_approval
+    }
+    
+    group "Применимость" {
+      applicable_legal_entities, applicable_departments
+    }
+    
+    group "Период действия" {
+      effective_from, effective_to
+    }
+  }
+
+  form HROrderForm for HROrder layout=2col {
+    group "Основная информация" {
+      order_type, template
+      order_title, primary_employee
+    }
+    
+    group "Даты" {
+      order_date, effective_date, expiry_date
+    }
+    
+    group "Статус" {
+      order_status
+    }
+    
+    group "Связанные объекты" {
+      related_leave_request, related_contract
+    }
+  }
+
+  form DataSubjectRequestForm for DataSubjectRequest layout=2col {
+    group "Основная информация" {
+      employee, request_type
+      request_description, specific_data_requested
+    }
+    
+    group "Обработка" {
+      assigned_to, received_date, due_date
+    }
+    
+    group "Верификация" {
+      identity_verified, verification_method
+    }
+    
+    group "Ответ" {
+      response_method, response_document
+    }
+  }
+
+  form DataBreachForm for DataBreach layout=2col {
+    group "Основная информация" {
+      breach_title, breach_type
+      discovered_date, discovered_by
+    }
+    
+    group "Затронутые данные" {
+      affected_data_categories, affected_employees_count
+    }
+    
+    group "Описание" {
+      incident_description, root_cause
+      severity_level, risk_assessment
+    }
+    
+    group "Уведомления" {
+      regulator_notification_required, data_subjects_notification_required
+    }
+    
+    group "Ответственные" {
+      incident_manager, dpo_involved, legal_involved
+    }
+  }
+
+  list HRRoleList columns={role_code,role_name,role_category,role_level,max_users,is_active}
+       filters={role_category,role_level,is_active}
+       sort=role_code asc
+       page=25
+
+  list HROrderList columns={order_number,order_type,primary_employee.full_name,order_date,effective_date,order_status}
+       filters={order_type,order_status,primary_employee,order_date}
+       sort=order_date desc
+       page=50
+
+  list DataSubjectRequestList columns={request_number,employee.full_name,request_type,received_date,due_date,request_status}
+       filters={employee,request_type,request_status,received_date}
+       sort=received_date desc
+       page=25
+
+  list DataBreachList columns={breach_id,breach_title,discovered_date,severity_level,affected_employees_count,breach_status}
+       filters={breach_type,severity_level,breach_status,discovered_date}
+       sort=discovered_date desc
+       page=25
+
+  list AuditLogList columns={timestamp,user.name,action,resource_type,resource_id,result}
+       filters={user,action,resource_type,timestamp,result}
+       sort=timestamp desc
+       page=100
+
+  list ComplianceCheckList columns={check_code,check_name,compliance_area,frequency,is_automated,is_active}
+       filters={compliance_area,regulation,frequency,is_active}
+       sort=check_code asc
+       page=25
+} 

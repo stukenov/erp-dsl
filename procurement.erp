@@ -1,0 +1,547 @@
+erp ProcurementERP 1.0
+use pack Base.v1, Procurement.v2025, Finance.v1, Workflow.v1, UNSPSC.v1, ESG.v1
+
+module ProcurementS2P {
+  doc = "Procurement (Source-to-Pay) - цифровой измеримый процесс закупок от заявки до платежа"
+  
+  # Подключение всех подмодулей
+  include "procurement/vendor/vendor.erp"
+  include "procurement/requisition/requisition.erp"
+  include "procurement/rfq/rfq.erp"
+  include "procurement/purchase_order/purchase_order.erp"
+  include "procurement/goods_receipt/goods_receipt.erp"
+  include "procurement/invoice_processing/invoice_processing.erp"
+  include "procurement/spend_analytics/spend_analytics.erp"
+  include "procurement/governance/procurement_governance.erp"
+
+  # Базовая платформа S2P
+  entity UnifiedProcurementLedger {
+    doc = "Единый реестр событий закупок с event sourcing"
+    pk = id
+    
+    # Основные данные
+    event_id : Code(unique, required, auto_seq="PE-{YYYY}-{##########}")
+    event_type : Enum[PRCreated,RFQIssued,POGenerated,GoodsReceived,InvoiceMatched,PaymentMade,ContractSigned,VendorOnboarded]
+    
+    # Временные метки
+    event_timestamp : DateTime(auto_create)
+    event_date : Date(calc=event_timestamp.date)
+    
+    # Участники события
+    company : Company(1)
+    vendor : Vendor(0..1)
+    user : User(0..1) # Инициатор события
+    
+    # Связанные документы
+    requisition : PurchaseRequisition(0..1)
+    rfq : RequestForQuotation(0..1)
+    purchase_order : PurchaseOrder(0..1)
+    goods_receipt : GoodsReceipt(0..1)
+    invoice : VendorInvoice(0..1)
+    
+    # Данные события (JSON)
+    event_data : Json(required)
+    
+    # Финансовые метрики
+    amount : Money(min=0, default=0)
+    currency : Currency(0..1)
+    budget_impact : Money(min=0, default=0)
+    savings_amount : Money(default=0) # Экономия от предыдущих цен
+    
+    # Категоризация
+    procurement_category : ProcurementCategory(0..1)
+    spend_type : Enum[CAPEX,OPEX,Services,IT,Travel,Marketing] = OPEX
+    
+    # Геолокация и подразделение
+    cost_center : Segment(0..1)
+    project : Segment(0..1)
+    location : Text(max=200)
+    
+    # Обработка
+    processed : Bool = false
+    processed_at : DateTime
+    
+    # Хеш для целостности
+    event_hash : Text(max=256, required)
+    previous_hash : Text(max=256) # Для цепочки целостности
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity WorkflowDefinition {
+    doc = "Определения workflow процессов закупок"
+    pk = id
+    
+    # Основные данные
+    workflow_name : Text(1..200, required)
+    workflow_type : Enum[PurchaseRequisition,RFQ,PurchaseOrder,ContractApproval,VendorOnboarding] = PurchaseRequisition
+    description : Text(max=1000)
+    
+    # YAML правила
+    workflow_rules : Text(max=10000, required) # YAML конфигурация
+    
+    # Условия применения
+    trigger_conditions : Json # Условия запуска workflow
+    
+    # Настройки
+    is_active : Bool = true
+    is_default : Bool = false
+    
+    # Шаги workflow
+    steps : WorkflowStep*
+    
+    # Статистика
+    total_instances : Int(default=0)
+    average_completion_time_hours : Decimal(8,2, default=0)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity WorkflowStep {
+    doc = "Шаг в workflow процессе"
+    pk = id
+    
+    workflow : WorkflowDefinition(1, backref=steps, cascade)
+    
+    # Основные данные
+    step_name : Text(1..200, required)
+    step_order : Int(min=1, required)
+    step_type : Enum[Approval,Review,Notification,AutoAction,Decision,Parallel] = Approval
+    
+    # Участники
+    assignee_type : Enum[User,Role,Department,Manager,Dynamic] = User
+    assignee_user : User(0..1)
+    assignee_role : Text(max=100)
+    assignee_department : Text(max=100)
+    
+    # Условия
+    required_conditions : Json
+    skip_conditions : Json
+    
+    # SLA
+    sla_hours : Int(min=0, default=24)
+    escalation_hours : Int(min=0, default=48)
+    escalation_user : User(0..1)
+    
+    # Настройки
+    is_mandatory : Bool = true
+    allow_delegation : Bool = true
+    require_comments : Bool = false
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity WorkflowInstance {
+    doc = "Экземпляр выполнения workflow"
+    pk = id
+    
+    workflow_definition : WorkflowDefinition(1)
+    
+    # Связанный документ
+    document_type : Enum[PurchaseRequisition,RFQ,PurchaseOrder,Contract,VendorApplication]
+    document_id : Text(max=100, required)
+    
+    # Статус
+    status : Enum[Active,Completed,Cancelled,OnHold,Failed] = Active
+    
+    # Прогресс
+    current_step : WorkflowStep(0..1)
+    completed_steps : Int(default=0)
+    total_steps : Int(required)
+    progress_percentage : Decimal(5,2, calc=completed_steps / total_steps * 100)
+    
+    # Время
+    started_at : DateTime(auto_create)
+    completed_at : DateTime
+    
+    # Инициатор
+    initiated_by : User(1)
+    
+    # Выполненные шаги
+    step_executions : WorkflowStepExecution*
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity WorkflowStepExecution {
+    doc = "Выполнение шага workflow"
+    pk = id
+    
+    workflow_instance : WorkflowInstance(1, backref=step_executions, cascade)
+    workflow_step : WorkflowStep(1)
+    
+    # Исполнитель
+    assigned_to : User(1)
+    executed_by : User(0..1)
+    
+    # Статус
+    status : Enum[Pending,InProgress,Completed,Rejected,Skipped,Escalated] = Pending
+    
+    # Время
+    assigned_at : DateTime(auto_create)
+    started_at : DateTime
+    completed_at : DateTime
+    due_at : DateTime(calc=assigned_at + workflow_step.sla_hours.hours)
+    
+    # Результат
+    decision : Enum[Approve,Reject,SendBack,Skip]
+    comments : Text(max=2000)
+    
+    # Уведомления
+    notifications_sent : Int(default=0)
+    last_reminder_sent : DateTime
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Master Data Hub
+  entity ProcurementCategory {
+    doc = "Категории закупок с UNSPSC кодами"
+    pk = id
+    
+    # Основные данные
+    category_code : Code(max=20, unique, required)
+    category_name : Text(1..200, required, i18n)
+    description : Text(max=1000, i18n)
+    
+    # UNSPSC классификация
+    unspsc_code : Code(max=10) # UN Standard Products and Services Code
+    unspsc_description : Text(max=500)
+    
+    # Иерархия
+    parent_category : ProcurementCategory(0..1)
+    level : Int(min=1, max=5, default=1)
+    path : Text(max=500) # Полный путь в иерархии
+    
+    # Настройки закупок
+    requires_rfq : Bool = false
+    min_rfq_amount : Money(min=0)
+    requires_contract : Bool = false
+    
+    # Риски и контроль
+    risk_level : Enum[Low,Medium,High,Critical] = Medium
+    requires_quality_check : Bool = false
+    
+    # Бюджетирование
+    budget_account : Account(0..1)
+    default_cost_center : Segment(0..1)
+    
+    # Поставщики
+    preferred_vendors : Vendor[]
+    
+    # Статус
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity UnitOfMeasure {
+    doc = "Единицы измерения"
+    pk = id
+    
+    # Основные данные
+    uom_code : Code(max=10, unique, required)
+    uom_name : Text(1..100, required, i18n)
+    uom_symbol : Text(max=10)
+    
+    # Тип измерения
+    measurement_type : Enum[Quantity,Weight,Volume,Length,Area,Time,Currency] = Quantity
+    
+    # Конверсия
+    base_uom : UnitOfMeasure(0..1) # Базовая единица для конверсии
+    conversion_factor : Decimal(15,6, default=1.0) # Коэффициент конверсии
+    
+    # Настройки
+    is_active : Bool = true
+    is_base_unit : Bool = false
+    decimal_places : Int(min=0, max=6, default=2)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity ContractRepository {
+    doc = "Репозиторий контрактов (lite версия)"
+    pk = id
+    
+    vendor : Vendor(1)
+    company : Company(1)
+    
+    # Основные данные
+    contract_number : Code(auto_seq="CNT-{YYYY}-{####}")
+    contract_name : Text(1..200, required)
+    contract_type : Enum[MasterAgreement,PurchaseContract,ServiceContract,FrameworkAgreement,NDA] = PurchaseContract
+    
+    # Суммы и валюта
+    contract_value : Money(min=0)
+    committed_spend : Money(min=0, default=0)
+    remaining_value : Money(calc=contract_value - committed_spend)
+    currency : Currency(1)
+    
+    # Сроки
+    effective_date : Date(required)
+    expiry_date : Date(required)
+    signature_date : Date
+    
+    # Условия
+    payment_terms : PaymentTerms(1)
+    delivery_terms : Enum[EXW,FCA,CPT,CIP,DAT,DAP,DDP,FAS,FOB,CFR,CIF] = FCA # Incoterms
+    
+    # Документы
+    contract_file : Attachment(1) # PDF/DOCX основного контракта
+    amendments : ContractAmendment*
+    
+    # Статус
+    status : Enum[Draft,UnderReview,Executed,Active,Expired,Terminated] = Draft
+    
+    # Уведомления
+    renewal_notice_days : Int(min=30, max=365, default=90)
+    next_renewal_date : Date(calc=expiry_date - renewal_notice_days.days)
+    auto_renewal : Bool = false
+    
+    # Ответственные
+    contract_owner : User(1)
+    legal_reviewer : User(0..1)
+    
+    # Версионирование
+    version : Int(default=1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity ContractAmendment {
+    doc = "Дополнения к контрактам"
+    pk = id
+    
+    contract : ContractRepository(1, backref=amendments, cascade)
+    
+    # Основные данные
+    amendment_number : Code(auto_seq="AMD-{####}")
+    amendment_date : Date(required, default=today())
+    description : Text(1..1000, required)
+    
+    # Изменения
+    value_change : Money(default=0) # Изменение стоимости
+    date_change_days : Int(default=0) # Изменение срока в днях
+    
+    # Документ
+    amendment_file : Attachment(1)
+    
+    # Статус
+    status : Enum[Draft,Executed] = Draft
+    
+    created_at : DateTime(auto_create)
+    created_by : User(1)
+  }
+
+  # Базовые действия платформы S2P
+  action CreateProcurementEvent(event_type: Enum[PRCreated,RFQIssued,POGenerated], document_id: Text, event_data: Json, amount: Money) {
+    # Создание события в Unified Procurement Ledger
+    event = create_procurement_event(event_type, document_id, event_data, amount)
+    
+    # Расчёт хеша для целостности
+    event_content = serialize_event_for_hash(event)
+    event.event_hash = calculate_sha256(event_content)
+    
+    # Хеш предыдущего события для цепочки
+    previous_event = get_last_procurement_event()
+    if previous_event {
+      event.previous_hash = previous_event.event_hash
+    }
+    
+    # Определение экономии (если есть предыдущие закупки)
+    if event_type == POGenerated {
+      historical_price = get_historical_price(event_data.category, event_data.product)
+      if historical_price && historical_price > amount {
+        event.savings_amount = historical_price - amount
+      }
+    }
+    
+    # Отправка в Kafka для обработки аналитикой
+    emit Event.ProcurementEventCreated(event.id, event_type, amount)
+  }
+
+  action StartWorkflow(workflow_definition: WorkflowDefinition, document_type: Enum[PurchaseRequisition,RFQ], document_id: Text, initiator: User) {
+    # Проверка условий запуска
+    if !evaluate_trigger_conditions(workflow_definition.trigger_conditions, document_id) {
+      throw "Workflow trigger conditions not met"
+    }
+    
+    # Создание экземпляра workflow
+    instance = create_workflow_instance(workflow_definition, document_type, document_id, initiator)
+    instance.total_steps = workflow_definition.steps.count()
+    
+    # Запуск первого шага
+    first_step = workflow_definition.steps.orderBy(step_order).first()
+    if first_step {
+      start_workflow_step(instance, first_step)
+    }
+    
+    emit Event.WorkflowStarted(instance.id, workflow_definition.id)
+  }
+
+  action ExecuteWorkflowStep(execution: WorkflowStepExecution, decision: Enum[Approve,Reject], comments: Text) {
+    execution.decision = decision
+    execution.comments = comments
+    execution.completed_at = now()
+    execution.executed_by = current_user()
+    
+    instance = execution.workflow_instance
+    
+    if decision == Approve {
+      execution.status = Completed
+      instance.completed_steps += 1
+      
+      # Переход к следующему шагу
+      next_step = get_next_workflow_step(execution.workflow_step)
+      if next_step {
+        start_workflow_step(instance, next_step)
+      } else {
+        # Workflow завершён
+        instance.status = Completed
+        instance.completed_at = now()
+        
+        # Обновление статуса документа
+        update_document_status(instance.document_type, instance.document_id, "Approved")
+      }
+      
+    } else if decision == Reject {
+      execution.status = Rejected
+      instance.status = Cancelled
+      instance.completed_at = now()
+      
+      # Отклонение документа
+      update_document_status(instance.document_type, instance.document_id, "Rejected")
+    }
+    
+    emit Event.WorkflowStepCompleted(execution.id, decision)
+  }
+
+  action CheckContractExpiry(contract: ContractRepository) when contract.status == Active {
+    days_to_expiry = (contract.expiry_date - today()).days
+    
+    if days_to_expiry <= contract.renewal_notice_days {
+      # Создание уведомления о необходимости продления
+      create_contract_renewal_alert(contract, days_to_expiry)
+      
+      # Уведомление ответственного
+      notify_contract_owner(contract.contract_owner, contract, days_to_expiry)
+      
+      emit Event.ContractExpiryAlert(contract.id, days_to_expiry)
+    }
+    
+    if days_to_expiry <= 0 {
+      contract.status = Expired
+      emit Event.ContractExpired(contract.id)
+    }
+  }
+
+  action CalculateTotalCostOfOwnership(category: ProcurementCategory, period_from: Date, period_to: Date) {
+    # Расчёт TCO для категории
+    events = get_procurement_events_by_category(category, period_from, period_to)
+    
+    total_purchase_cost = sum(events.where(event_type == POGenerated).amount)
+    total_operational_cost = calculate_operational_costs(category, period_from, period_to)
+    total_maintenance_cost = calculate_maintenance_costs(category, period_from, period_to)
+    
+    tco = total_purchase_cost + total_operational_cost + total_maintenance_cost
+    
+    # Сохранение результата для аналитики
+    save_tco_calculation(category, period_from, period_to, tco)
+    
+    emit Event.TCOCalculated(category.id, tco)
+  }
+
+  # Workflow для закупок
+  workflow PurchaseRequisitionApproval for PurchaseRequisition initial=Draft {
+    Draft -> PendingApproval on action SubmitForApproval()
+    PendingApproval -> Approved on action ApproveRequisition() if workflow_completed()
+    PendingApproval -> Rejected on action RejectRequisition()
+    Approved -> InSourcing on action StartSourcing()
+    InSourcing -> Completed on action CompleteSourcing()
+    * -> Cancelled on action CancelRequisition()
+  }
+
+  # UI Forms для базовых сущностей
+  form WorkflowDefinitionForm for WorkflowDefinition layout=1col {
+    group "Основная информация" {
+      workflow_name, workflow_type, description
+      is_active, is_default
+    }
+    
+    group "Правила (YAML)" {
+      workflow_rules # Текстовое поле с подсветкой синтаксиса
+    }
+    
+    group "Условия запуска" {
+      trigger_conditions # JSON редактор
+    }
+    
+    group "Шаги процесса" {
+      steps # Табличная часть
+    }
+  }
+
+  form ProcurementCategoryForm for ProcurementCategory layout=2col {
+    group "Основная информация" {
+      category_code, category_name, description
+      parent_category, unspsc_code
+    }
+    
+    group "Настройки закупок" {
+      requires_rfq, min_rfq_amount
+      requires_contract, risk_level
+    }
+    
+    group "Бюджет и учёт" {
+      budget_account, default_cost_center
+    }
+    
+    group "Поставщики" {
+      preferred_vendors
+    }
+  }
+
+  form ContractRepositoryForm for ContractRepository layout=2col {
+    group "Основная информация" {
+      contract_number, contract_name, contract_type
+      vendor, contract_value, currency
+    }
+    
+    group "Сроки" {
+      effective_date, expiry_date, signature_date
+    }
+    
+    group "Условия" {
+      payment_terms, delivery_terms
+    }
+    
+    group "Уведомления" {
+      renewal_notice_days, auto_renewal
+    }
+    
+    group "Документы" {
+      contract_file
+    }
+  }
+
+  list UnifiedProcurementLedgerList columns={event_type,event_timestamp,vendor.vendor_name,amount,procurement_category.category_name}
+       filters={event_type,vendor,procurement_category,event_date}
+       sort=event_timestamp desc
+       page=50
+
+  list WorkflowInstanceList columns={workflow_definition.workflow_name,document_type,status,progress_percentage,started_at}
+       filters={workflow_definition,status,document_type}
+       sort=started_at desc
+       page=25
+
+  list ContractRepositoryList columns={contract_number,contract_name,vendor.vendor_name,contract_value,expiry_date,status}
+       filters={status,vendor,contract_type,expiry_date}
+       sort=expiry_date asc
+       page=25
+} 

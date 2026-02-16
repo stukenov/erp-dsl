@@ -1,0 +1,283 @@
+module CRMGovernance {
+  doc = "CRM Governance & Compliance - управление и соответствие требованиям в CRM"
+
+  entity CRMDataRequest {
+    doc = "Запросы на данные CRM (GDPR/CCPA)"
+    pk = id
+    
+    person : Person(1)
+    
+    # Тип запроса
+    request_type : Enum[DataExport,DataDeletion,DataCorrection,OptOut] = DataExport
+    request_description : Text(max=2000)
+    
+    # Статус
+    status : Enum[Received,InProgress,Completed,Rejected] = Received
+    
+    # Даты
+    received_date : DateTime(auto_create)
+    due_date : DateTime(calc=received_date + 30.days)
+    completed_date : DateTime
+    
+    # Обработка
+    assigned_to : User(1)
+    processing_notes : Text(max=2000)
+    
+    # Результат
+    response_provided : Bool = false
+    response_data : Json
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity DoNotEmailRegistry {
+    doc = "Реестр отписок от email рассылок"
+    pk = id
+    
+    email_address : Email(unique, required)
+    
+    # Причина отписки
+    unsubscribe_reason : Enum[UserRequest,Bounce,Spam,Manual,Automated] = UserRequest
+    unsubscribe_source : Text(max=200)
+    
+    # Даты
+    unsubscribed_date : DateTime(auto_create)
+    
+    # Связанные объекты
+    person : Person(0..1)
+    
+    # Дополнительные данные
+    ip_address : Text(max=45)
+    user_agent : Text(max=500)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity CRMAuditLog {
+    doc = "Журнал аудита CRM операций"
+    pk = id
+    
+    # Основные данные
+    operation_type : Enum[Create,Update,Delete,View,Export,Import,Merge] = Update
+    object_type : Enum[Person,Account,Opportunity,Activity,Task,Note,Quote] = Person
+    object_id : Text(max=100, required)
+    
+    # Пользователь
+    user : User(1)
+    session_id : Text(max=100)
+    ip_address : Text(max=45)
+    
+    # Изменения
+    old_values : Json
+    new_values : Json
+    changed_fields : Text[]
+    
+    # Контекст
+    business_reason : Text(max=500)
+    
+    # Время
+    timestamp : DateTime(auto_create)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity CRMRoleTemplate {
+    doc = "Шаблоны ролей для CRM"
+    pk = id
+    
+    template_name : Text(1..100, required)
+    template_type : Enum[SalesRep,SalesManager,MarketingUser,CustomerSuccess,Admin] = SalesRep
+    
+    # Разрешения
+    can_view_all_leads : Bool = false
+    can_edit_all_leads : Bool = false
+    can_delete_leads : Bool = false
+    
+    can_view_all_opportunities : Bool = false
+    can_edit_all_opportunities : Bool = false
+    can_delete_opportunities : Bool = false
+    
+    can_view_all_accounts : Bool = false
+    can_edit_all_accounts : Bool = false
+    can_delete_accounts : Bool = false
+    
+    can_export_data : Bool = false
+    can_import_data : Bool = false
+    can_merge_records : Bool = false
+    
+    # Ограничения по данным
+    territory_restrictions : Bool = false
+    team_restrictions : Bool = false
+    
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity DataRetentionPolicy {
+    doc = "Политики хранения данных"
+    pk = id
+    
+    policy_name : Text(1..200, required)
+    object_type : Enum[Person,Account,Opportunity,Activity,EmailMessage] = Person
+    
+    # Сроки хранения
+    retention_period_years : Int(min=1, max=50, default=7)
+    
+    # Условия применения
+    conditions : Json # Условия, когда политика применяется
+    
+    # Действие по истечении срока
+    expiry_action : Enum[Delete,Archive,Anonymize] = Archive
+    
+    # Исключения
+    legal_hold_exceptions : Bool = true
+    active_customer_exceptions : Bool = true
+    
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Действия
+  action ProcessDataRequest(request: CRMDataRequest) when request.status == Received {
+    request.status = InProgress
+    
+    if request.request_type == DataExport {
+      # Экспорт всех данных персоны
+      data = export_person_data(request.person)
+      request.response_data = data
+      
+    } else if request.request_type == DataDeletion {
+      # Удаление или анонимизация данных
+      anonymize_person_data(request.person)
+      
+    } else if request.request_type == OptOut {
+      # Добавление в реестр отписок
+      add_to_do_not_email(request.person.primary_email)
+    }
+    
+    request.status = Completed
+    request.completed_date = now()
+    request.response_provided = true
+    
+    emit Event.CRMDataRequestCompleted(request.id, request.request_type)
+  }
+
+  action AddToDoNotEmail(email: Email, reason: Enum[UserRequest,Bounce,Spam], source: Text) {
+    # Проверка существования
+    existing = find_do_not_email_entry(email)
+    if !existing {
+      entry = create_do_not_email_entry(email, reason, source)
+      
+      # Обновление связанной персоны
+      person = find_person_by_email(email)
+      if person {
+        person.do_not_email = true
+        person.email_opt_in = false
+        entry.person = person
+      }
+    }
+    
+    emit Event.EmailAddedToDoNotContact(email, reason)
+  }
+
+  action LogCRMOperation(operation: Enum[Create,Update,Delete], object_type: Enum[Person,Account,Opportunity], object_id: Text, old_values: Json, new_values: Json) {
+    # Создание записи аудита
+    audit_log = create_crm_audit_log(
+      operation: operation,
+      object_type: object_type,
+      object_id: object_id,
+      user: current_user(),
+      old_values: old_values,
+      new_values: new_values
+    )
+    
+    # Определение изменённых полей
+    if old_values && new_values {
+      audit_log.changed_fields = get_changed_fields(old_values, new_values)
+    }
+    
+    emit Event.CRMOperationLogged(audit_log.id, operation, object_type)
+  }
+
+  action ApplyDataRetentionPolicy(policy: DataRetentionPolicy) when policy.is_active {
+    # Поиск записей, подлежащих обработке
+    expiry_date = today() - policy.retention_period_years.years
+    
+    if policy.object_type == Person {
+      expired_persons = find_expired_persons(expiry_date, policy.conditions)
+      
+      for person in expired_persons {
+        if !has_legal_hold(person) && !is_active_customer(person) {
+          if policy.expiry_action == Delete {
+            delete_person(person)
+          } else if policy.expiry_action == Archive {
+            archive_person(person)
+          } else if policy.expiry_action == Anonymize {
+            anonymize_person(person)
+          }
+        }
+      }
+    }
+    
+    emit Event.DataRetentionPolicyApplied(policy.id, expired_persons.count())
+  }
+
+  action CreateCRMRole(template: CRMRoleTemplate, user: User) {
+    # Создание роли на основе шаблона
+    role = create_role_from_template(template, user)
+    
+    # Применение разрешений
+    apply_crm_permissions(role, template)
+    
+    emit Event.CRMRoleCreated(role.id, template.id, user.id)
+  }
+
+  # UI Forms
+  form CRMDataRequestForm for CRMDataRequest layout=2col {
+    group "Основная информация" {
+      person, request_type
+      request_description
+    }
+    
+    group "Обработка" {
+      status, assigned_to
+      processing_notes
+    }
+    
+    group "Результат" {
+      response_provided, completed_date
+    }
+  }
+
+  form DataRetentionPolicyForm for DataRetentionPolicy layout=2col {
+    group "Основная информация" {
+      policy_name, object_type
+      retention_period_years
+    }
+    
+    group "Настройки" {
+      expiry_action, conditions
+      legal_hold_exceptions, active_customer_exceptions
+    }
+  }
+
+  list CRMDataRequestList columns={person.full_name,request_type,received_date,due_date,status,assigned_to.name}
+       filters={request_type,status,assigned_to,received_date}
+       sort=received_date desc
+       page=25
+
+  list DoNotEmailRegistryList columns={email_address,unsubscribe_reason,unsubscribed_date,person.full_name}
+       filters={unsubscribe_reason,unsubscribed_date}
+       sort=unsubscribed_date desc
+       page=50
+
+  list CRMAuditLogList columns={operation_type,object_type,user.name,timestamp,changed_fields}
+       filters={operation_type,object_type,user,timestamp}
+       sort=timestamp desc
+       page=100
+} 

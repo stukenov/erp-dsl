@@ -1,0 +1,234 @@
+# ERP DSL — Language Specification v0.1
+
+> Минимальная спецификация доменно‑ориентированного языка описания ERP‑систем. Цель — позволить бизнес‑аналитикам и разработчикам описывать данные, интерфейс и бизнес‑логику в одном читаемом файле, из которого затем генерируются все остальные артефакты.
+
+---
+
+## 1. Файл и глобальные директивы
+
+```erpl
+erp <ProductName> <version>
+
+use pack <QualifiedPackName>[, ...]
+
+module <ModuleName> {
+  include "relative/path/to/file.erp"
+  ...
+}
+```
+
+* **`erp`** — заголовок файла: уникальное имя продукта + семантическая версия.
+* **`use pack`** — подключение *Convention Pack*‑ов (наборов правил и пользовательских типов).
+* **`module`** — логическая область. Содержимое можно выносить во внешние файлы через `include`.
+
+> MVP упрощение: все разделы допускаются в одном файле.
+
+---
+
+## 2. Сущности данных
+
+### 2.1 Синтаксис сущности
+
+```erpl
+entity <EntityName> {
+  <attribute declarations>
+}
+```
+
+### 2.2 Атрибуты
+
+| Атрибут   | Формат                                                                       | Описание                          |
+| --------- | ---------------------------------------------------------------------------- | --------------------------------- |
+| **Поле**  | `name : Type(modifiers...)`                                                  | Скалярное поле.                   |
+| **Связь** | `name : <TargetEntity>(cardinality, modifiers…)`<br>`name : <TargetEntity>*` | FK или коллекция.                 |
+| **Мета**  | `pk = <field>`<br>`doc = "..."`                                              | Первичный ключ, комментарий и др. |
+
+#### 2.2.1 Модификаторы поля
+
+`required`, `unique`, `nullable(?)`, диапазоны `min/max`, `default=<value>`, `i18n`, `auto_create`, `auto_update`, `calc=<expr>` и пользовательские модификаторы из pack‑ов.
+
+#### 2.2.2 Скаляры (базовый набор)
+
+`Text`, `Int`, `Decimal(p,s)`, `Bool`, `Date`, `DateTime`, `Money(currency?)`, `Json`.
+
+Pack‑и добавляют семантические типы (например `Email`, `Phone`, `Address`, `IIN`, `BIN`).
+
+#### 2.2.3 Пример
+
+```erpl
+entity Customer {
+  doc   = "Клиент компании"
+  pk    = id                    # uuid генерируется по умолчанию
+
+  code  : Code(max=16, unique)
+  name  : Text(1..200, required, i18n)
+  email : Email(unique)
+  phone : Phone?
+  tier  : Enum[Regular,VIP,Blocked] = Regular
+  tags  : Tag[]                   # many‑to‑many
+  addr  : Address
+
+  created_at : DateTime(auto_create)
+  updated_at : DateTime(auto_update)
+}
+```
+
+---
+
+## 3. Связи
+
+```erpl
+entity Order {
+  number   : Code(auto_seq="ORD-{YYYY}-{####}")
+  customer : Customer(1)
+  lines    : OrderLine*          # one‑to‑many
+  total    : Money(calc=sum(lines.amount))
+  status   : Enum[Draft,Confirmed,Shipped,Billed,Closed] = Draft
+}
+
+entity OrderLine {
+  order   : Order(1, backref=lines, cascade)
+  product : Product(1)
+  qty     : Decimal(12,3)
+  price   : Money
+  amount  : Money(calc=qty*price)
+}
+```
+
+* Кардинальности: `(1)` — обязательный FK, `(0..1)` — опциональный, `*` или `[]` — коллекция.
+* `backref` создаёт обратное свойство; `cascade` управляет поведением при удалении.
+
+---
+
+## 4. Действия (Actions) и Триггеры
+
+```erpl
+action <ActionName>(<param_list>) [when <expr>] {
+  <imperative body>
+}
+
+on <Entity>.<field> -> <NewValue> do {
+  <trigger body>
+}
+```
+
+Пример:
+
+```erpl
+action ConfirmOrder(order: Order) when order.status == Draft {
+  order.status = Confirmed
+  emit Event.OrderConfirmed(order.id)
+}
+```
+
+---
+
+## 5. Workflow (State Machine)
+
+```erpl
+workflow <WorkflowName> for <Entity> initial=<State> {
+  <StateA> -> <StateB>  on <eventOrAction>()
+  <State>  -> <State2>  after <duration> if <condition>
+}
+```
+
+---
+
+## 6. UI‑слой (необязательный)
+
+```erpl
+form <FormName> for <Entity> [layout=1col|2col] {
+  group "<Caption>" [collapsible] {
+    <field list>
+  }
+}
+
+list <ListName> columns={field,…} filters={field,…} sort=<field> [asc|desc] page=<N>
+```
+
+Если формы не описаны, UI генерируется автоматически по сущности.
+
+---
+
+## 7. Безопасность (Roles & ACL)
+
+```erpl
+role <RoleName> grants <crud set> on <targets> [except fields <field list>]
+
+policy <Entity>.<field> mask='<pattern>' for role <RoleName>
+```
+
+* CRUD‑набор: `c`reate, `r`ead, `u`pdate, `d`elete, `*` — все.
+
+Пример:
+
+```erpl
+role Sales  grants rcu on Customer,Order,OrderLine  except fields tags
+role Viewer grants r   on *
+```
+
+---
+
+## 8. Файловая организация DSL
+
+| Файл              | Содержание          |
+| ----------------- | ------------------- |
+| `domain.erp`      | Entities, Relations |
+| `ui.erp`          | Forms, Screens      |
+| `logic.erp`       | Actions, Workflows  |
+| `security.erp`    | Roles, ACL          |
+| `integration.erp` | Интеграции          |
+
+> Для MVP разрешается хранить всё в одном файле `.erp`.
+
+---
+
+## 9. Мини‑EBNF (формальный фрагмент)
+
+```ebnf
+file         = { use_pack | module_decl | entity_decl | action_decl | form_decl | role_decl } ;
+use_pack     = "use" "pack" qualified_ident ;
+module_decl  = "module" ident body ;
+body         = "{" { stmt } "}" ;
+stmt         = entity_decl | action_decl | form_decl | role_decl | include_stmt ;
+include_stmt = "include" string ;
+
+entity_decl  = "entity" ident entity_body ;
+entity_body  = "{" { field_decl | rel_decl | entity_attr } "}" ;
+
+field_decl   = ident ":" type [ field_mods ] ;
+rel_decl     = ident ":" ident ("*"|"(1)"|"(0..1)"|"[]") [ rel_mods ] ;
+
+action_decl  = "action" ident "(" param_list ")" ["when" expr] action_body ;
+form_decl    = "form" ident "for" ident form_body ;
+role_decl    = "role" ident grants_spec ;
+```
+
+---
+
+## 10. Полный минимальный пример файла
+
+```erpl
+erp DemoERP 0.1
+use pack Base.v0, Accounting.v2025
+
+module Sales {
+  entity Customer {
+    code  : Code(max=16, unique)
+    name  : Text(1..200, required)
+    email : Email(unique)
+  }
+
+  entity Order {
+    number   : Code(auto_seq="ORD-{YYYY}-{####}")
+    customer : Customer(1)
+    status   : Enum[Draft,Confirmed] = Draft
+  }
+
+  action ConfirmOrder(order: Order) when order.status==Draft {
+    order.status = Confirmed
+  }
+}
+```
+
+Документ завершён.

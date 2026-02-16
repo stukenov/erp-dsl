@@ -1,0 +1,111 @@
+module CRMReporting {
+  doc = "CRM Reporting & Analytics - отчётность и аналитика CRM"
+
+  entity SalesReport {
+    doc = "Отчёты по продажам"
+    pk = id
+    
+    report_name : Text(1..200, required)
+    report_type : Enum[FunnelConversion,RevenueForcast,RepProductivity,CohortLTV,MarketingROI] = FunnelConversion
+    
+    # Период
+    period_from : Date(required)
+    period_to : Date(required)
+    
+    # Фильтры
+    sales_team : User[]
+    territories : Territory[]
+    pipelines : SalesPipeline[]
+    
+    # Результаты
+    report_data : Json
+    
+    # Статус
+    status : Enum[Running,Completed,Failed] = Running
+    
+    created_at : DateTime(auto_create)
+    created_by : User(1)
+  }
+
+  entity FunnelMetrics {
+    doc = "Метрики воронки продаж"
+    pk = id
+    
+    # Период
+    period_date : Date(required)
+    
+    # Счётчики по стадиям
+    leads_count : Int(default=0)
+    qualified_leads_count : Int(default=0)
+    opportunities_count : Int(default=0)
+    won_opportunities_count : Int(default=0)
+    
+    # Конверсии
+    lead_to_qualified_rate : Decimal(5,2, calc=qualified_leads_count / leads_count * 100)
+    qualified_to_opportunity_rate : Decimal(5,2, calc=opportunities_count / qualified_leads_count * 100)
+    opportunity_to_won_rate : Decimal(5,2, calc=won_opportunities_count / opportunities_count * 100)
+    
+    # Суммы
+    total_pipeline_value : Money(default=0)
+    won_revenue : Money(default=0)
+    
+    # Средние значения
+    average_deal_size : Money(calc=won_revenue / won_opportunities_count)
+    average_sales_cycle : Int(min=0) # Дни
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity RepProductivityMetrics {
+    doc = "Метрики продуктивности менеджеров"
+    pk = id
+    
+    sales_rep : User(1)
+    period_date : Date(required)
+    
+    # Активности
+    calls_made : Int(default=0)
+    emails_sent : Int(default=0)
+    meetings_held : Int(default=0)
+    
+    # Результаты
+    leads_generated : Int(default=0)
+    opportunities_created : Int(default=0)
+    deals_won : Int(default=0)
+    revenue_generated : Money(default=0)
+    
+    # Коэффициенты
+    win_rate : Decimal(5,2, calc=deals_won / opportunities_created * 100)
+    
+    # Квота
+    quota_amount : Money(default=0)
+    quota_attainment : Decimal(5,2, calc=revenue_generated / quota_amount * 100)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Действия
+  action GenerateFunnelReport(period_from: Date, period_to: Date) {
+    report = create_sales_report("Funnel Analysis", FunnelConversion, period_from, period_to)
+    
+    # Расчёт метрик воронки
+    metrics = calculate_funnel_metrics(period_from, period_to)
+    
+    report.report_data = serialize_funnel_metrics(metrics)
+    report.status = Completed
+    
+    emit Event.FunnelReportGenerated(report.id)
+  }
+
+  action GenerateRepProductivityReport(sales_rep: User, period_from: Date, period_to: Date) {
+    metrics = calculate_rep_productivity(sales_rep, period_from, period_to)
+    
+    emit Event.RepProductivityCalculated(sales_rep.id, metrics.quota_attainment)
+  }
+
+  # UI Forms
+  list SalesReportList columns={report_name,report_type,period_from,period_to,status,created_at}
+       filters={report_type,status,created_by}
+       sort=created_at desc
+       page=25
+} 

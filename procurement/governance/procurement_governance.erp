@@ -1,0 +1,319 @@
+module ProcurementGovernance {
+  doc = "Procurement Governance & Compliance - управление и соответствие требованиям в закупках"
+
+  entity ProcurementPolicy {
+    doc = "Политики закупок"
+    pk = id
+    
+    policy_name : Text(1..200, required)
+    policy_type : Enum[Approval,Sourcing,Vendor,ESG,Risk,Audit] = Approval
+    description : Text(max=2000)
+    
+    # Применимость
+    applies_to_categories : ProcurementCategory[]
+    applies_to_amounts : Money(min=0) # Минимальная сумма
+    
+    # Правила (YAML)
+    policy_rules : Text(max=10000, required)
+    
+    # Статус
+    is_active : Bool = true
+    effective_date : Date(required)
+    expiry_date : Date
+    
+    # Версионирование
+    version : Int(default=1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity ESGAssessment {
+    doc = "ESG оценка поставщика"
+    pk = id
+    
+    vendor : Vendor(1)
+    
+    # Даты
+    assessment_date : Date(required, default=today())
+    next_assessment_date : Date(calc=assessment_date + 365.days)
+    
+    # Environmental
+    environmental_policy : Bool = false
+    carbon_footprint_reported : Bool = false
+    waste_management_practices : Bool = false
+    environmental_score : Int(min=0, max=100, default=0)
+    
+    # Social
+    modern_slavery_declaration : Bool = false
+    diversity_inclusion_policy : Bool = false
+    employee_safety_record : Bool = false
+    social_score : Int(min=0, max=100, default=0)
+    
+    # Governance
+    anti_corruption_policy : Bool = false
+    board_diversity : Bool = false
+    transparency_reporting : Bool = false
+    governance_score : Int(min=0, max=100, default=0)
+    
+    # Общий ESG рейтинг
+    overall_esg_score : Int(calc=(environmental_score + social_score + governance_score) / 3)
+    esg_rating : Enum[A,B,C,D,F] = calc_esg_rating(overall_esg_score)
+    
+    # Документы
+    supporting_documents : Attachment[]
+    
+    # Оценщик
+    assessed_by : User(1)
+    approved_by : User(0..1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity ProcurementAuditLog {
+    doc = "Журнал аудита закупок"
+    pk = id
+    
+    # Основные данные
+    operation_type : Enum[PRCreated,RFQPublished,POIssued,ContractSigned,VendorApproved] = PRCreated
+    object_type : Enum[PurchaseRequisition,RFQ,PurchaseOrder,Contract,Vendor] = PurchaseRequisition
+    object_id : Text(max=100, required)
+    
+    # Пользователь
+    user : User(1)
+    session_id : Text(max=100)
+    ip_address : Text(max=45)
+    
+    # Изменения
+    old_values : Json
+    new_values : Json
+    changed_fields : Text[]
+    
+    # Контекст
+    business_reason : Text(max=500)
+    
+    # Время
+    timestamp : DateTime(auto_create)
+    
+    # Хеш для целостности
+    record_hash : Text(max=256, required)
+    previous_hash : Text(max=256) # Для цепочки целостности
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity SoDMatrix {
+    doc = "Матрица разделения обязанностей для закупок"
+    pk = id
+    
+    matrix_name : Text(1..200, required)
+    description : Text(max=1000)
+    
+    # Правила SoD
+    rules : SoDRule*
+    
+    # Статус
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity SoDRule {
+    doc = "Правило разделения обязанностей"
+    pk = id
+    
+    matrix : SoDMatrix(1, backref=rules, cascade)
+    
+    rule_name : Text(1..200, required)
+    
+    # Конфликтующие роли/действия
+    conflicting_role_1 : Text(max=100, required)
+    conflicting_role_2 : Text(max=100, required)
+    
+    # Применимость
+    applies_to_process : Enum[Requisition,RFQ,PurchaseOrder,GoodsReceipt,Invoice,Payment] = Requisition
+    minimum_amount : Money(min=0, default=0)
+    
+    # Тип конфликта
+    conflict_type : Enum[SameUser,SameDepartment,SameManager] = SameUser
+    
+    # Статус
+    is_active : Bool = true
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity SoDViolation {
+    doc = "Нарушения разделения обязанностей"
+    pk = id
+    
+    rule : SoDRule(1)
+    
+    # Документ с нарушением
+    document_type : Enum[PurchaseRequisition,RFQ,PurchaseOrder,Invoice]
+    document_id : Text(max=100, required)
+    
+    # Участники нарушения
+    user_1 : User(1)
+    user_2 : User(1)
+    
+    # Описание нарушения
+    violation_description : Text(max=1000, required)
+    
+    # Статус
+    status : Enum[Open,Waived,Resolved] = Open
+    resolution_notes : Text(max=1000)
+    resolved_by : User(0..1)
+    resolution_date : Date
+    
+    # Обнаружение
+    detected_at : DateTime(auto_create)
+    detection_method : Enum[Automatic,Manual,Audit] = Automatic
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Действия
+  action AssessProcurementESG(vendor: Vendor, assessment_data: Json) {
+    assessment = create_esg_assessment(vendor, assessment_data)
+    assessment.assessed_by = current_user()
+    
+    # Обновление рейтинга поставщика
+    vendor.esg_compliant = assessment.esg_rating <= B
+    
+    # Создание уведомления если низкий рейтинг
+    if assessment.esg_rating >= D {
+      create_esg_improvement_plan(vendor, assessment)
+    }
+    
+    emit Event.ESGAssessmentCompleted(vendor.id, assessment.esg_rating)
+  }
+
+  action LogProcurementOperation(operation: Enum[PRCreated,RFQPublished], object_type: Enum[PurchaseRequisition,RFQ], object_id: Text, old_values: Json, new_values: Json) {
+    # Создание записи аудита
+    audit_log = create_procurement_audit_log(
+      operation: operation,
+      object_type: object_type,
+      object_id: object_id,
+      user: current_user(),
+      old_values: old_values,
+      new_values: new_values
+    )
+    
+    # Расчёт хеша для целостности
+    record_content = serialize_audit_record(audit_log)
+    audit_log.record_hash = calculate_sha256(record_content)
+    
+    # Хеш предыдущей записи для цепочки
+    previous_record = get_last_audit_record()
+    if previous_record {
+      audit_log.previous_hash = previous_record.record_hash
+    }
+    
+    emit Event.ProcurementOperationLogged(audit_log.id, operation, object_type)
+  }
+
+  action CheckSoDViolation(document_type: Enum[PurchaseRequisition,PurchaseOrder], document_id: Text, user: User) {
+    # Получение всех участников процесса
+    participants = get_process_participants(document_type, document_id)
+    
+    # Проверка активных правил SoD
+    active_rules = get_active_sod_rules(document_type)
+    
+    for rule in active_rules {
+      for participant in participants {
+        if check_role_conflict(user, participant, rule) {
+          # Создание записи нарушения
+          violation = create_sod_violation(rule, document_type, document_id, user, participant)
+          
+          # Уведомление compliance команды
+          notify_compliance_team(violation)
+          
+          emit Event.SoDViolationDetected(violation.id, rule.id)
+        }
+      }
+    }
+  }
+
+  action ApplyProcurementPolicy(policy: ProcurementPolicy, document_type: Enum[PurchaseRequisition,RFQ], document_id: Text) {
+    # Проверка применимости политики
+    if !is_policy_applicable(policy, document_type, document_id) {
+      return
+    }
+    
+    # Применение правил политики
+    policy_result = apply_policy_rules(policy.policy_rules, document_type, document_id)
+    
+    if !policy_result.compliant {
+      # Создание уведомления о несоответствии
+      create_policy_violation_alert(policy, document_type, document_id, policy_result.violations)
+      
+      # Блокировка документа если критическое нарушение
+      if policy_result.severity == Critical {
+        block_document_processing(document_type, document_id)
+      }
+    }
+    
+    emit Event.PolicyApplied(policy.id, document_type, document_id, policy_result.compliant)
+  }
+
+  # UI Forms
+  form ProcurementPolicyForm for ProcurementPolicy layout=2col {
+    group "Основная информация" {
+      policy_name, policy_type, description
+    }
+    
+    group "Применимость" {
+      applies_to_categories, applies_to_amounts
+      effective_date, expiry_date
+    }
+    
+    group "Правила (YAML)" {
+      policy_rules # Текстовое поле с подсветкой синтаксиса
+    }
+  }
+
+  form ESGAssessmentForm for ESGAssessment layout=1col {
+    group "Поставщик" {
+      vendor, assessment_date
+    }
+    
+    group "Environmental" {
+      environmental_policy, carbon_footprint_reported
+      waste_management_practices, environmental_score
+    }
+    
+    group "Social" {
+      modern_slavery_declaration, diversity_inclusion_policy
+      employee_safety_record, social_score
+    }
+    
+    group "Governance" {
+      anti_corruption_policy, board_diversity
+      transparency_reporting, governance_score
+    }
+    
+    group "Результат" {
+      overall_esg_score, esg_rating
+    }
+  }
+
+  list ProcurementPolicyList columns={policy_name,policy_type,effective_date,is_active,version}
+       filters={policy_type,is_active,created_by}
+       sort=effective_date desc
+       page=25
+
+  list ESGAssessmentList columns={vendor.vendor_name,overall_esg_score,esg_rating,assessment_date,assessed_by.name}
+       filters={esg_rating,vendor,assessed_by}
+       sort=assessment_date desc
+       page=25
+
+  list SoDViolationList columns={rule.rule_name,document_type,user_1.name,user_2.name,status,detected_at}
+       filters={status,rule,document_type,detected_at}
+       sort=detected_at desc
+       page=50
+} 

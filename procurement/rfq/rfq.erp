@@ -1,0 +1,240 @@
+module RFQeTender {
+  doc = "RFQ/e-Tender - модуль запросов котировок и электронных тендеров"
+
+  entity RequestForQuotation {
+    doc = "Запрос котировок"
+    pk = id
+    
+    rfq_number : Code(auto_seq="RFQ-{YYYY}-{######}", unique, required)
+    rfq_title : Text(1..200, required)
+    description : Text(max=2000)
+    
+    # Связь с заявкой
+    purchase_requisition : PurchaseRequisition(0..1)
+    
+    # Основные данные
+    rfq_type : Enum[Standard,Reverse Auction,Two-Stage,Framework] = Standard
+    category : ProcurementCategory(1)
+    
+    # Сроки
+    issue_date : Date(auto_create)
+    response_deadline : DateTime(required)
+    validity_period_days : Int(min=1, max=365, default=30)
+    
+    # Статус
+    status : Enum[Draft,Published,ResponsesReceived,Evaluated,Awarded,Cancelled] = Draft
+    
+    # Поставщики
+    invited_vendors : Vendor[]
+    
+    # Условия
+    incoterms : Enum[EXW,FCA,CPT,CIP,DAT,DAP,DDP,FAS,FOB,CFR,CIF] = FCA
+    payment_terms : PaymentTerms(1)
+    delivery_location : Text(max=500)
+    
+    # Строки RFQ
+    line_items : RFQLineItem*
+    
+    # Ответы поставщиков
+    vendor_responses : VendorResponse*
+    
+    # Результат
+    awarded_vendor : Vendor(0..1)
+    award_date : Date
+    
+    created_at : DateTime(auto_create)
+    created_by : User(1)
+  }
+
+  entity RFQLineItem {
+    doc = "Строка запроса котировок"
+    pk = id
+    
+    rfq : RequestForQuotation(1, backref=line_items, cascade)
+    
+    line_number : Int(min=1, required)
+    item_description : Text(1..500, required)
+    quantity : Decimal(12,3, min=0, required)
+    unit_of_measure : UnitOfMeasure(1)
+    specifications : Text(max=2000)
+    
+    # Оценочная стоимость
+    estimated_unit_price : Money(min=0)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity VendorResponse {
+    doc = "Ответ поставщика на RFQ"
+    pk = id
+    
+    rfq : RequestForQuotation(1, backref=vendor_responses, cascade)
+    vendor : Vendor(1)
+    
+    # Статус ответа
+    response_status : Enum[Invited,Submitted,Withdrawn,Disqualified] = Invited
+    
+    # Сроки
+    submitted_date : DateTime
+    
+    # Общие условия
+    total_amount : Money(min=0, default=0)
+    currency : Currency(1)
+    delivery_time_days : Int(min=0)
+    validity_days : Int(min=1, max=365, default=30)
+    
+    # Строки ответа
+    response_lines : VendorResponseLine*
+    
+    # Документы
+    attachments : Attachment[]
+    
+    # Оценка
+    technical_score : Decimal(5,2, min=0, max=100, default=0)
+    commercial_score : Decimal(5,2, min=0, max=100, default=0)
+    overall_score : Decimal(5,2, calc=(technical_score + commercial_score) / 2)
+    
+    # Статус оценки
+    evaluation_status : Enum[Pending,InProgress,Completed,Rejected] = Pending
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity VendorResponseLine {
+    doc = "Строка ответа поставщика"
+    pk = id
+    
+    vendor_response : VendorResponse(1, backref=response_lines, cascade)
+    rfq_line : RFQLineItem(1)
+    
+    unit_price : Money(required, min=0)
+    total_price : Money(calc=rfq_line.quantity * unit_price)
+    
+    # Альтернативы
+    alternative_description : Text(max=500)
+    alternative_price : Money(min=0)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity ReverseAuction {
+    doc = "Обратный аукцион"
+    pk = id
+    
+    rfq : RequestForQuotation(1)
+    
+    # Настройки аукциона
+    start_time : DateTime(required)
+    duration_minutes : Int(min=15, max=480, default=60)
+    minimum_bid_decrement : Money(min=0, required)
+    
+    # Статус
+    auction_status : Enum[Scheduled,Active,Paused,Completed,Cancelled] = Scheduled
+    
+    # Результаты
+    starting_price : Money(required, min=0)
+    final_price : Money(min=0)
+    winning_vendor : Vendor(0..1)
+    
+    # Раунды торгов
+    bid_rounds : AuctionBidRound*
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity AuctionBidRound {
+    doc = "Раунд торгов в аукционе"
+    pk = id
+    
+    auction : ReverseAuction(1, backref=bid_rounds, cascade)
+    vendor : Vendor(1)
+    
+    bid_amount : Money(required, min=0)
+    bid_time : DateTime(auto_create)
+    is_winning_bid : Bool = false
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Действия
+  action PublishRFQ(rfq: RequestForQuotation) when rfq.status == Draft {
+    rfq.status = Published
+    rfq.issue_date = today()
+    
+    # Отправка приглашений поставщикам
+    for vendor in rfq.invited_vendors {
+      send_rfq_invitation(vendor, rfq)
+    }
+    
+    emit Event.RFQPublished(rfq.id, rfq.invited_vendors.count())
+  }
+
+  action SubmitVendorResponse(rfq: RequestForQuotation, vendor: Vendor, response_data: Json) {
+    response = create_vendor_response(rfq, vendor, response_data)
+    response.response_status = Submitted
+    response.submitted_date = now()
+    
+    # Расчёт общей суммы
+    response.total_amount = sum(response.response_lines.total_price)
+    
+    emit Event.VendorResponseSubmitted(rfq.id, vendor.id, response.total_amount)
+  }
+
+  action EvaluateResponse(response: VendorResponse, technical_score: Decimal, commercial_score: Decimal) {
+    response.technical_score = technical_score
+    response.commercial_score = commercial_score
+    response.evaluation_status = Completed
+    
+    emit Event.ResponseEvaluated(response.id, response.overall_score)
+  }
+
+  action AwardRFQ(rfq: RequestForQuotation, winning_response: VendorResponse) {
+    rfq.awarded_vendor = winning_response.vendor
+    rfq.award_date = today()
+    rfq.status = Awarded
+    
+    # Уведомление победителя
+    notify_award_winner(winning_response.vendor, rfq)
+    
+    # Уведомление остальных участников
+    for response in rfq.vendor_responses.where(vendor != winning_response.vendor) {
+      send_regret_notification(response.vendor, rfq)
+    }
+    
+    emit Event.RFQAwarded(rfq.id, winning_response.vendor.id)
+  }
+
+  # UI Forms
+  form RequestForQuotationForm for RequestForQuotation layout=1col {
+    group "Основная информация" {
+      rfq_title, description, rfq_type
+      category, purchase_requisition
+    }
+    
+    group "Сроки" {
+      response_deadline, validity_period_days
+    }
+    
+    group "Условия" {
+      incoterms, payment_terms, delivery_location
+    }
+    
+    group "Поставщики" {
+      invited_vendors
+    }
+    
+    group "Строки RFQ" {
+      line_items # Табличная часть
+    }
+  }
+
+  list RequestForQuotationList columns={rfq_number,rfq_title,category.category_name,status,response_deadline}
+       filters={status,category,created_by}
+       sort=issue_date desc
+       page=25
+
+  list VendorResponseList columns={vendor.vendor_name,rfq.rfq_number,total_amount,overall_score,response_status}
+       filters={response_status,vendor,rfq}
+       sort=submitted_date desc
+       page=25
+} 

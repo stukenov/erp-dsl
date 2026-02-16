@@ -1,0 +1,154 @@
+module EmailCalendarSync {
+  doc = "Email/Calendar Sync - синхронизация email и календаря"
+
+  entity EmailAccount {
+    doc = "Email аккаунты для синхронизации"
+    pk = id
+    
+    user : User(1)
+    email_address : Email(required)
+    provider : Enum[Gmail,Outlook,IMAP,Exchange] = Gmail
+    
+    # OAuth токены (зашифрованы)
+    access_token : Text(max=1000)
+    refresh_token : Text(max=1000)
+    
+    # IMAP настройки
+    imap_server : Text(max=200)
+    imap_port : Int(min=1, max=65535, default=993)
+    smtp_server : Text(max=200)
+    smtp_port : Int(min=1, max=65535, default=587)
+    
+    is_active : Bool = true
+    last_sync : DateTime
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity EmailMessage {
+    doc = "Синхронизированные email сообщения"
+    pk = id
+    
+    # Связи с CRM
+    account : Account(0..1)
+    person : Person(0..1)
+    opportunity : Opportunity(0..1)
+    
+    # Email данные
+    message_id : Text(max=500, unique, required)
+    thread_id : Text(max=200)
+    subject : Text(max=1000)
+    body_text : Text(max=50000)
+    body_html : Text(max=50000)
+    
+    # Участники
+    from_email : Email(required)
+    to_emails : Email[]
+    cc_emails : Email[]
+    bcc_emails : Email[]
+    
+    # Метаданные
+    sent_date : DateTime(required)
+    received_date : DateTime
+    is_outbound : Bool = false
+    
+    # Статус
+    is_read : Bool = false
+    is_replied : Bool = false
+    
+    # Вложения
+    has_attachments : Bool = false
+    attachment_count : Int(default=0)
+    
+    created_at : DateTime(auto_create)
+    sync_account : EmailAccount(1)
+  }
+
+  entity EmailTemplate {
+    doc = "Шаблоны email сообщений"
+    pk = id
+    
+    template_name : Text(1..200, required)
+    subject_template : Text(max=500, required)
+    body_template : Text(max=10000, required)
+    
+    # Переменные
+    available_variables : Text[] # {{first_name}}, {{company_name}}, etc.
+    
+    is_active : Bool = true
+    usage_count : Int(default=0)
+    
+    created_at : DateTime(auto_create)
+    created_by : User(1)
+  }
+
+  entity CalendarEvent {
+    doc = "События календаря"
+    pk = id
+    
+    # Связи с CRM
+    account : Account(0..1)
+    person : Person(0..1)
+    opportunity : Opportunity(0..1)
+    
+    # Данные события
+    event_id : Text(max=500, unique, required)
+    title : Text(1..500, required)
+    description : Text(max=5000)
+    
+    # Время
+    start_time : DateTime(required)
+    end_time : DateTime(required)
+    is_all_day : Bool = false
+    
+    # Участники
+    organizer_email : Email(required)
+    attendee_emails : Email[]
+    
+    # Статус
+    status : Enum[Confirmed,Tentative,Cancelled] = Confirmed
+    
+    created_at : DateTime(auto_create)
+    sync_account : EmailAccount(1)
+  }
+
+  # Действия
+  action SyncEmails(email_account: EmailAccount) {
+    # Синхронизация новых писем
+    new_messages = fetch_new_messages(email_account)
+    
+    for message in new_messages {
+      email_msg = create_email_message(message, email_account)
+      
+      # Связывание с CRM объектами
+      link_to_crm_objects(email_msg)
+      
+      # Создание активности
+      if email_msg.person || email_msg.account {
+        create_email_activity(email_msg)
+      }
+    }
+    
+    email_account.last_sync = now()
+    
+    emit Event.EmailsSynced(email_account.id, new_messages.count())
+  }
+
+  # UI Forms
+  form EmailAccountForm for EmailAccount layout=2col {
+    group "Основная информация" {
+      user, email_address, provider
+    }
+    
+    group "IMAP настройки" collapsible {
+      imap_server, imap_port
+      smtp_server, smtp_port
+    }
+  }
+
+  list EmailMessageList columns={subject,from_email,sent_date,account.account_name,is_outbound}
+       filters={account,person,is_outbound,sent_date}
+       sort=sent_date desc
+       page=50
+} 

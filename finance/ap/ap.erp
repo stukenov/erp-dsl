@@ -1,0 +1,708 @@
+module AccountsPayable {
+  doc = "Accounts Payable - управление кредиторской задолженностью"
+
+  # Vendor Master
+  entity Vendor {
+    doc = "Справочник поставщиков"
+    pk = id
+    
+    # Основная информация
+    vendor_number : Code(auto_seq="V-{######}", unique, required)
+    name : Text(1..200, required, i18n)
+    legal_name : Text(1..300, required)
+    short_name : Text(max=50)
+    
+    # Идентификаторы
+    tax_id : TaxID(unique)
+    registration_number : Text(max=50)
+    vat_number : Text(max=50)
+    
+    # Адреса
+    legal_address : Address(required)
+    postal_address : Address
+    billing_address : Address
+    
+    # Контакты
+    primary_contact : Contact
+    ap_contact : Contact # Контакт по оплатам
+    contacts : Contact[]
+    
+    # Банковские реквизиты
+    bank_accounts : VendorBankAccount*
+    primary_bank_account : VendorBankAccount(0..1)
+    
+    # Настройки
+    company : Company(1)
+    vendor_group : VendorGroup(0..1)
+    currency : Currency(1, default="KZT")
+    payment_terms : PaymentTerms(1)
+    
+    # Лимиты и контроль
+    credit_limit : Money(min=0)
+    payment_method : Enum[BankTransfer,Check,Cash,Card,Electronic] = BankTransfer
+    
+    # KYC и комплаенс
+    kyc_status : Enum[NotStarted,InProgress,Approved,Rejected,Expired] = NotStarted
+    kyc_date : Date
+    kyc_expiry_date : Date
+    risk_rating : Enum[Low,Medium,High] = Medium
+    
+    # Настройки документооборота
+    invoice_delivery_method : Enum[Email,Portal,EDI,Paper] = Email
+    supports_einvoice : Bool = false
+    
+    # Статус и блокировки
+    status : Enum[Active,Inactive,Blocked,OnHold] = Active
+    blocked_reason : Text(max=500)
+    
+    # Договоры
+    contracts : VendorContract*
+    
+    # Аудит
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity VendorGroup {
+    doc = "Группы поставщиков"
+    pk = id
+    
+    code : Code(max=20, unique, required)
+    name : Text(1..100, required, i18n)
+    description : Text(max=500, i18n)
+    
+    # Настройки по умолчанию
+    default_payment_terms : PaymentTerms(0..1)
+    default_currency : Currency(0..1)
+    
+    is_active : Bool = true
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity VendorBankAccount {
+    doc = "Банковские счета поставщика"
+    pk = id
+    
+    vendor : Vendor(1, backref=bank_accounts, cascade)
+    
+    # Банковские данные
+    account_number : BankAccount(required)
+    bank_name : Text(1..200, required)
+    bank_code : Code(max=20)
+    swift_code : Code(max=11)
+    iban : IBAN
+    
+    # Валюта и тип
+    currency : Currency(1)
+    account_type : Enum[Current,Savings,Foreign] = Current
+    
+    # Настройки
+    is_primary : Bool = false
+    is_active : Bool = true
+    
+    # Верификация
+    verification_status : Enum[NotVerified,Verified,Failed] = NotVerified
+    verification_date : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity VendorContract {
+    doc = "Договоры с поставщиками"
+    pk = id
+    
+    vendor : Vendor(1, backref=contracts, cascade)
+    
+    # Основные данные
+    contract_number : Code(max=50, required)
+    name : Text(1..200, required)
+    description : Text(max=1000)
+    
+    # Даты и сроки
+    start_date : Date(required)
+    end_date : Date
+    signature_date : Date
+    
+    # Условия
+    currency : Currency(1)
+    total_amount : Money(min=0)
+    payment_terms : PaymentTerms(1)
+    
+    # Статус
+    status : Enum[Draft,Active,Expired,Terminated,OnHold] = Draft
+    
+    # Приложения
+    attachments : Attachment[]
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Invoice Capture
+  entity VendorInvoice {
+    doc = "Счета поставщиков"
+    pk = id
+    
+    # Основная информация
+    invoice_number : Text(1..100, required)
+    vendor_invoice_number : Text(1..100, required) # Номер у поставщика
+    vendor : Vendor(1)
+    company : Company(1)
+    
+    # Даты
+    invoice_date : Date(required)
+    due_date : Date(required)
+    received_date : Date(default=today())
+    
+    # Суммы
+    currency : Currency(1)
+    subtotal : Money(required, min=0)
+    tax_amount : Money(min=0, default=0)
+    total_amount : Money(required, min=0)
+    paid_amount : Money(min=0, default=0)
+    remaining_amount : Money(calc=total_amount - paid_amount)
+    
+    # Налоги
+    tax_rate : Decimal(5,2, min=0, max=100)
+    withholding_tax : Money(min=0, default=0)
+    
+    # Ссылки на документы
+    purchase_order : PurchaseOrder(0..1)
+    receipt : GoodsReceipt(0..1)
+    
+    # Статус обработки
+    status : Enum[Draft,PendingApproval,Approved,Rejected,PendingPayment,Paid,Cancelled] = Draft
+    
+    # Сопоставление (3-way match)
+    match_status : Enum[NotMatched,Matched,Exception] = NotMatched
+    match_exceptions : InvoiceMatchException*
+    
+    # Workflow утверждения
+    approval_workflow : ApprovalWorkflow(0..1)
+    current_approver : User(0..1)
+    
+    # Источник поступления
+    capture_method : Enum[Manual,OCR,EDI,Email,Portal] = Manual
+    ocr_confidence : Decimal(3,2, min=0, max=1) # Уверенность OCR
+    
+    # GL данные
+    journal_entry : JournalEntry(0..1)
+    gl_posted : Bool = false
+    gl_posted_date : Date
+    
+    # Строки счёта
+    lines : VendorInvoiceLine*
+    
+    # Приложения
+    attachments : Attachment[]
+    original_file : Attachment(0..1) # Оригинальный файл
+    
+    # Аудит
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+    updated_by : User(1)
+  }
+
+  entity VendorInvoiceLine {
+    doc = "Строки счёта поставщика"
+    pk = id
+    
+    invoice : VendorInvoice(1, backref=lines, cascade)
+    line_number : Int(min=1, required)
+    
+    # Товар/услуга
+    description : Text(1..500, required)
+    product : Product(0..1)
+    product_code : Code(max=50)
+    
+    # Количество и цены
+    quantity : Decimal(12,3, min=0, default=1)
+    unit_price : Money(required, min=0)
+    line_amount : Money(calc=quantity * unit_price)
+    
+    # Налоги
+    tax_code : TaxCode(0..1)
+    tax_rate : Decimal(5,2, min=0, max=100, default=0)
+    tax_amount : Money(calc=line_amount * tax_rate / 100)
+    
+    # Аналитика
+    cost_center : Segment(0..1)
+    project : Segment(0..1)
+    gl_account : Account(1)
+    
+    # Сопоставление с заказом
+    po_line : PurchaseOrderLine(0..1)
+    receipt_line : GoodsReceiptLine(0..1)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity InvoiceMatchException {
+    doc = "Исключения при сопоставлении счетов"
+    pk = id
+    
+    invoice : VendorInvoice(1, backref=match_exceptions, cascade)
+    
+    exception_type : Enum[PriceVariance,QuantityVariance,TaxVariance,NoMatchingPO,NoMatchingReceipt]
+    description : Text(1..500, required)
+    
+    # Суммы отклонений
+    expected_amount : Money
+    actual_amount : Money
+    variance_amount : Money(calc=actual_amount - expected_amount)
+    variance_percentage : Decimal(5,2, calc=variance_amount / expected_amount * 100)
+    
+    # Статус
+    status : Enum[Open,Resolved,Waived] = Open
+    resolution : Text(max=1000)
+    resolved_by : User(0..1)
+    resolved_date : Date
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Approval Workflow
+  entity ApprovalWorkflow {
+    doc = "Workflow утверждения документов"
+    pk = id
+    
+    # Связь с документом
+    document_type : Enum[VendorInvoice,PaymentRequest,PurchaseOrder]
+    document_id : Text(max=100, required)
+    
+    # Основные данные
+    workflow_name : Text(1..200, required)
+    company : Company(1)
+    
+    # Статус
+    status : Enum[NotStarted,InProgress,Approved,Rejected,Cancelled] = NotStarted
+    
+    # Даты
+    started_date : DateTime
+    completed_date : DateTime
+    
+    # Шаги утверждения
+    steps : ApprovalStep*
+    current_step : ApprovalStep(0..1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity ApprovalStep {
+    doc = "Шаг утверждения"
+    pk = id
+    
+    workflow : ApprovalWorkflow(1, backref=steps, cascade)
+    step_number : Int(min=1, required)
+    
+    # Утверждающий
+    approver : User(1)
+    approver_role : Text(max=50)
+    
+    # Условия
+    required_amount_limit : Money # Лимит суммы для этого утверждающего
+    department : Text(max=100)
+    
+    # Статус
+    status : Enum[Pending,Approved,Rejected,Skipped] = Pending
+    
+    # Результат
+    decision : Enum[Approve,Reject,SendBack]
+    comments : Text(max=1000)
+    decision_date : DateTime
+    
+    # Уведомления
+    notification_sent : Bool = false
+    reminder_count : Int(default=0)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Payment Run Factory
+  entity PaymentRun {
+    doc = "Платёжная сессия"
+    pk = id
+    
+    company : Company(1)
+    
+    # Основные данные
+    run_number : Code(auto_seq="PR-{YYYY}-{####}")
+    name : Text(1..200, required)
+    description : Text(max=500)
+    
+    # Параметры отбора
+    payment_date : Date(required)
+    value_date : Date(required) # Дата валютирования
+    currency : Currency(1)
+    
+    # Фильтры
+    vendor_group : VendorGroup(0..1)
+    payment_method : Enum[BankTransfer,Check,Cash,Card,Electronic]
+    min_amount : Money(min=0)
+    max_amount : Money(min=0)
+    
+    # Банковский счёт для списания
+    bank_account : BankAccount(1)
+    
+    # Статус
+    status : Enum[Draft,Calculated,Approved,Executed,Failed] = Draft
+    
+    # Итоги
+    total_invoices : Int(default=0)
+    total_amount : Money(default=0)
+    total_payments : Int(default=0)
+    
+    # Результат выполнения
+    executed_date : DateTime
+    executed_by : User(0..1)
+    payment_file : Attachment(0..1) # Файл для банка
+    
+    # Платежи
+    payments : Payment*
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity Payment {
+    doc = "Платёж поставщику"
+    pk = id
+    
+    # Связи
+    payment_run : PaymentRun(0..1, backref=payments)
+    vendor : Vendor(1)
+    company : Company(1)
+    
+    # Основные данные
+    payment_number : Code(auto_seq="PAY-{YYYY}-{######}")
+    payment_date : Date(required)
+    value_date : Date(required)
+    
+    # Суммы
+    currency : Currency(1)
+    payment_amount : Money(required, min=0)
+    
+    # Банковские данные
+    bank_account_from : BankAccount(1) # Счёт списания
+    bank_account_to : VendorBankAccount(1) # Счёт поставщика
+    
+    # Метод платежа
+    payment_method : Enum[BankTransfer,Check,Cash,Card,Electronic] = BankTransfer
+    reference : Text(max=200)
+    
+    # Статус
+    status : Enum[Draft,Pending,Sent,Confirmed,Failed,Cancelled] = Draft
+    
+    # Банковские данные
+    bank_reference : Text(max=100) # Референс банка
+    bank_status : Text(max=50)
+    bank_response : Json # Ответ банка
+    
+    # Применение к счетам
+    applications : PaymentApplication*
+    
+    # GL
+    journal_entry : JournalEntry(0..1)
+    
+    # Файлы
+    payment_instruction : Attachment(0..1)
+    bank_confirmation : Attachment(0..1)
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+    created_by : User(1)
+  }
+
+  entity PaymentApplication {
+    doc = "Применение платежа к счетам"
+    pk = id
+    
+    payment : Payment(1, backref=applications, cascade)
+    invoice : VendorInvoice(1)
+    
+    # Суммы применения
+    applied_amount : Money(required, min=0)
+    discount_taken : Money(min=0, default=0)
+    withholding_tax : Money(min=0, default=0)
+    
+    # Даты
+    application_date : Date(default=today())
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Vendor Portal (Lite)
+  entity VendorPortalUser {
+    doc = "Пользователи портала поставщиков"
+    pk = id
+    
+    vendor : Vendor(1)
+    user : User(1)
+    
+    # Роли в портале
+    role : Enum[Viewer,Editor,Admin] = Viewer
+    
+    # Доступ к данным
+    can_view_invoices : Bool = true
+    can_view_payments : Bool = true
+    can_upload_documents : Bool = false
+    
+    # Статус
+    is_active : Bool = true
+    last_login : DateTime
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  entity VendorPortalInvoice {
+    doc = "Представление счетов в портале поставщика"
+    pk = id
+    
+    vendor_invoice : VendorInvoice(1)
+    
+    # Статус в портале
+    portal_status : Enum[Submitted,UnderReview,Approved,Rejected,Paid]
+    status_message : Text(max=500)
+    
+    # Уведомления
+    notifications_sent : Int(default=0)
+    last_notification : DateTime
+    
+    created_at : DateTime(auto_create)
+    updated_at : DateTime(auto_update)
+  }
+
+  # Действия модуля AP
+  action CreateVendorInvoice(vendor: Vendor, invoice_data: Json) {
+    # Создание счёта поставщика
+    invoice = create_invoice_from_data(vendor, invoice_data)
+    
+    # OCR обработка если есть файл
+    if invoice_data.has_file {
+      ocr_result = process_with_ocr(invoice_data.file)
+      invoice.ocr_confidence = ocr_result.confidence
+      populate_invoice_from_ocr(invoice, ocr_result)
+    }
+    
+    # Автоматическое сопоставление
+    if invoice.purchase_order {
+      match_result = perform_three_way_match(invoice)
+      invoice.match_status = match_result.status
+    }
+    
+    emit Event.VendorInvoiceCreated(invoice.id, vendor.id)
+  }
+
+  action ProcessThreeWayMatch(invoice: VendorInvoice) when invoice.purchase_order {
+    # Сопоставление Invoice-PO-Receipt
+    po = invoice.purchase_order
+    receipt = invoice.receipt
+    
+    exceptions = []
+    
+    # Проверка цен
+    for invoice_line in invoice.lines {
+      po_line = invoice_line.po_line
+      if po_line && abs(invoice_line.unit_price - po_line.unit_price) > po.price_tolerance {
+        exceptions.add(create_price_exception(invoice_line, po_line))
+      }
+      
+      # Проверка количества
+      if receipt && invoice_line.receipt_line {
+        receipt_line = invoice_line.receipt_line
+        if abs(invoice_line.quantity - receipt_line.quantity) > po.quantity_tolerance {
+          exceptions.add(create_quantity_exception(invoice_line, receipt_line))
+        }
+      }
+    }
+    
+    if exceptions.empty() {
+      invoice.match_status = Matched
+    } else {
+      invoice.match_status = Exception
+      invoice.match_exceptions = exceptions
+    }
+    
+    emit Event.ThreeWayMatchProcessed(invoice.id, invoice.match_status)
+  }
+
+  action StartApprovalWorkflow(invoice: VendorInvoice) when invoice.status == Draft {
+    # Определение маршрута утверждения
+    workflow_rules = get_approval_rules(invoice.company, invoice.total_amount, invoice.vendor.risk_rating)
+    
+    # Создание workflow
+    workflow = create_approval_workflow(invoice, workflow_rules)
+    
+    # Запуск первого шага
+    first_step = workflow.steps.first()
+    first_step.status = Pending
+    workflow.current_step = first_step
+    workflow.status = InProgress
+    
+    # Уведомление утверждающему
+    send_approval_notification(first_step.approver, invoice)
+    
+    invoice.status = PendingApproval
+    invoice.approval_workflow = workflow
+    
+    emit Event.ApprovalWorkflowStarted(workflow.id, invoice.id)
+  }
+
+  action ApproveInvoice(step: ApprovalStep, decision: Enum[Approve,Reject], comments: Text) {
+    step.decision = decision
+    step.comments = comments
+    step.decision_date = now()
+    step.status = if decision == Approve then Approved else Rejected
+    
+    workflow = step.workflow
+    
+    if decision == Approve {
+      # Переход к следующему шагу или завершение
+      next_step = get_next_approval_step(workflow, step)
+      
+      if next_step {
+        next_step.status = Pending
+        workflow.current_step = next_step
+        send_approval_notification(next_step.approver, workflow.document_id)
+      } else {
+        # Все шаги пройдены
+        workflow.status = Approved
+        workflow.completed_date = now()
+        
+        # Обновление статуса счёта
+        invoice = get_invoice(workflow.document_id)
+        invoice.status = Approved
+        
+        emit Event.InvoiceApproved(invoice.id)
+      }
+    } else {
+      # Отклонение
+      workflow.status = Rejected
+      workflow.completed_date = now()
+      
+      invoice = get_invoice(workflow.document_id)
+      invoice.status = Rejected
+      
+      emit Event.InvoiceRejected(invoice.id, comments)
+    }
+  }
+
+  action CreatePaymentRun(company: Company, parameters: Json) {
+    # Создание платёжной сессии
+    run = create_payment_run(company, parameters)
+    
+    # Отбор счетов для оплаты
+    invoices = select_invoices_for_payment(parameters)
+    
+    # Группировка по поставщикам
+    vendor_groups = group_by_vendor(invoices)
+    
+    for vendor_group in vendor_groups {
+      payment = create_payment(run, vendor_group.vendor, vendor_group.total_amount)
+      
+      # Применение к счетам
+      for invoice in vendor_group.invoices {
+        application = create_payment_application(payment, invoice)
+      }
+    }
+    
+    run.status = Calculated
+    
+    emit Event.PaymentRunCreated(run.id, run.total_amount)
+  }
+
+  action ExecutePaymentRun(run: PaymentRun) when run.status == Approved {
+    # Генерация файла для банка
+    payment_file = generate_bank_file(run)
+    run.payment_file = payment_file
+    
+    # Отправка в банк (через API или файл)
+    bank_result = send_to_bank(payment_file, run.bank_account)
+    
+    if bank_result.success {
+      run.status = Executed
+      run.executed_date = now()
+      
+      # Обновление статусов платежей
+      for payment in run.payments {
+        payment.status = Sent
+        payment.bank_reference = bank_result.get_reference(payment.id)
+      }
+      
+      emit Event.PaymentRunExecuted(run.id, run.total_amount)
+    } else {
+      run.status = Failed
+      emit Event.PaymentRunFailed(run.id, bank_result.error)
+    }
+  }
+
+  # UI Forms
+  form VendorForm for Vendor layout=2col {
+    group "Основная информация" {
+      vendor_number, name, legal_name
+      tax_id, registration_number
+    }
+    
+    group "Адреса" collapsible {
+      legal_address, postal_address, billing_address
+    }
+    
+    group "Контакты" collapsible {
+      primary_contact, ap_contact
+    }
+    
+    group "Настройки" {
+      vendor_group, currency, payment_terms
+      payment_method, credit_limit
+    }
+    
+    group "Статус и контроль" {
+      status, kyc_status, risk_rating
+    }
+  }
+
+  form VendorInvoiceForm for VendorInvoice layout=1col {
+    group "Заголовок" {
+      vendor, invoice_number, vendor_invoice_number
+      invoice_date, due_date, currency
+    }
+    
+    group "Суммы" {
+      subtotal, tax_amount, total_amount
+    }
+    
+    group "Строки счёта" {
+      lines # Табличная часть
+    }
+    
+    group "Сопоставление" collapsible {
+      purchase_order, receipt
+      match_status, match_exceptions
+    }
+  }
+
+  list VendorList columns={vendor_number,name,status,currency,created_at}
+       filters={status,vendor_group,currency}
+       sort=vendor_number asc
+       page=50
+
+  list VendorInvoiceList columns={invoice_number,vendor.name,invoice_date,total_amount,status}
+       filters={status,vendor,currency,invoice_date}
+       sort=invoice_date desc
+       page=25
+
+  list PaymentList columns={payment_number,vendor.name,payment_date,payment_amount,status}
+       filters={status,payment_method,payment_date}
+       sort=payment_date desc
+       page=25
+} 

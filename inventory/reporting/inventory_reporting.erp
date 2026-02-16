@@ -1,0 +1,144 @@
+module InventoryReporting {
+  doc = "Inventory Reporting & Analytics - отчётность и аналитика по запасам"
+
+  entity InventoryReport {
+    doc = "Отчёты по запасам"
+    pk = id
+    
+    report_name : Text(1..200, required)
+    report_type : Enum[StockKPIs,LocationHeatMap,PickerProductivity,WriteOffShrink,OTIF] = StockKPIs
+    
+    # Период
+    period_from : Date(required)
+    period_to : Date(required)
+    
+    # Фильтры
+    warehouses : Warehouse[]
+    items : Item[]
+    
+    # Результаты
+    report_data : Json
+    
+    # Статус
+    status : Enum[Running,Completed,Failed] = Running
+    
+    created_at : DateTime(auto_create)
+    created_by : User(1)
+  }
+
+  entity StockKPIMetrics {
+    doc = "KPI метрики по запасам"
+    pk = id
+    
+    warehouse : Warehouse(1)
+    period_date : Date(required)
+    
+    # Оборачиваемость
+    inventory_turnover_ratio : Decimal(8,2, default=0) # COGS / Average Inventory
+    days_on_hand : Decimal(8,2, default=0) # 365 / Turnover Ratio
+    
+    # Уровни обслуживания
+    fill_rate_percentage : Decimal(5,2, min=0, max=100, default=0)
+    stockout_incidents : Int(default=0)
+    
+    # Стоимость хранения
+    carrying_cost_percentage : Decimal(5,2, default=2.5) # % от стоимости запасов
+    total_carrying_cost : Money(default=0)
+    
+    # Точность запасов
+    inventory_accuracy_percentage : Decimal(5,2, min=0, max=100, default=0)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity PickerProductivityMetrics {
+    doc = "Метрики производительности комплектовщиков"
+    pk = id
+    
+    picker : User(1)
+    warehouse : Warehouse(1)
+    shift_date : Date(required)
+    
+    # Производительность
+    units_per_hour : Decimal(8,2, default=0)
+    lines_per_hour : Decimal(8,2, default=0)
+    
+    # Качество
+    pick_accuracy_percentage : Decimal(5,2, min=0, max=100, default=0)
+    error_count : Int(default=0)
+    
+    # Время
+    total_hours_worked : Decimal(6,2, default=0)
+    travel_time_percentage : Decimal(5,2, default=0)
+    
+    # Расстояние
+    total_distance_km : Decimal(8,3, default=0)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  entity OTIFMetrics {
+    doc = "On-Time In-Full метрики"
+    pk = id
+    
+    warehouse : Warehouse(1)
+    period_date : Date(required)
+    
+    # OTIF компоненты
+    on_time_percentage : Decimal(5,2, min=0, max=100, default=0)
+    in_full_percentage : Decimal(5,2, min=0, max=100, default=0)
+    otif_percentage : Decimal(5,2, calc=on_time_percentage * in_full_percentage / 100)
+    
+    # Детализация
+    total_shipments : Int(default=0)
+    on_time_shipments : Int(default=0)
+    in_full_shipments : Int(default=0)
+    otif_shipments : Int(default=0)
+    
+    created_at : DateTime(auto_create)
+  }
+
+  # Действия
+  action GenerateStockKPIReport(warehouse: Warehouse, period_from: Date, period_to: Date) {
+    report = create_inventory_report("Stock KPIs", StockKPIs, period_from, period_to)
+    
+    # Расчёт KPI метрик
+    metrics = calculate_stock_kpis(warehouse, period_from, period_to)
+    
+    report.report_data = serialize_kpi_metrics(metrics)
+    report.status = Completed
+    
+    emit Event.StockKPIReportGenerated(report.id, warehouse.id)
+  }
+
+  action CalculatePickerProductivity(picker: User, warehouse: Warehouse, shift_date: Date) {
+    # Получение данных о работе за смену
+    pick_tasks = get_picker_tasks(picker, warehouse, shift_date)
+    
+    metrics = create_picker_productivity_metrics(picker, warehouse, shift_date)
+    
+    # Расчёт производительности
+    total_units = sum(pick_tasks.picked_quantity)
+    total_hours = calculate_work_hours(picker, shift_date)
+    
+    metrics.units_per_hour = total_units / total_hours
+    metrics.lines_per_hour = pick_tasks.count() / total_hours
+    
+    # Расчёт точности
+    errors = count_pick_errors(pick_tasks)
+    metrics.pick_accuracy_percentage = (pick_tasks.count() - errors) / pick_tasks.count() * 100
+    
+    emit Event.PickerProductivityCalculated(picker.id, metrics.units_per_hour)
+  }
+
+  # UI Forms
+  list InventoryReportList columns={report_name,report_type,period_from,period_to,status,created_at}
+       filters={report_type,status,created_by}
+       sort=created_at desc
+       page=25
+
+  list StockKPIMetricsList columns={warehouse.warehouse_name,inventory_turnover_ratio,days_on_hand,fill_rate_percentage,period_date}
+       filters={warehouse,period_date}
+       sort=period_date desc
+       page=25
+} 
